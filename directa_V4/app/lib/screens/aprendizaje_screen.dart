@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -44,7 +45,7 @@ class _AprendizajeScreenState extends State<AprendizajeScreen> {
       estado = e is Map ? Map<String, dynamic>.from(e) : null;
       error = r['ok'] == true ? null : '${r['error']}';
     } catch (e) {
-      error = '$e';
+      error = mensajeAmigable(e);
     }
     if (mounted) setState(() => cargando = false);
   }
@@ -59,7 +60,7 @@ class _AprendizajeScreenState extends State<AprendizajeScreen> {
       st.toast(n > 0 ? '$n lecciones nuevas para revisar' : (om.isEmpty ? 'No hay valoraciones suficientes' : om.first), err: n == 0);
       await _cargar();
     } catch (e) {
-      st.toast('No se pudieron generar: ${e.toString().replaceFirst('Exception: ', '')}', err: true);
+      st.toast('No se pudieron generar: ${mensajeAmigable(e)}', err: true);
     }
     if (mounted) setState(() => generando = false);
   }
@@ -82,7 +83,7 @@ class _AprendizajeScreenState extends State<AprendizajeScreen> {
       }
       await _cargar();
     } catch (e) {
-      st.toast(e.toString().replaceFirst('Exception: ', ''), err: true);
+      st.toast(mensajeAmigable(e), err: true);
     }
     if (mounted) setState(() => ocupadas.remove(id));
   }

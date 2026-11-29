@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import '../core/api.dart';
 import '../core/config.dart';
 import '../core/models.dart';
+import '../core/mensajes.dart';
 import '../core/notificaciones.dart';
 import '../core/sev.dart';
 import '../core/store.dart';
@@ -116,7 +117,8 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- avisos y navegación
   final _toasts = StreamController<({String msg, bool err})>.broadcast();
   Stream<({String msg, bool err})> get toasts => _toasts.stream;
-  void toast(String m, {bool err = false}) => _toasts.add((msg: m, err: err));
+  /// Aviso breve en pantalla. Los errores nunca muestran detalles técnicos (ver core/mensajes.dart).
+  void toast(String m, {bool err = false}) => _toasts.add((msg: err ? mensajeAmigable(m) : m, err: err));
 
   /// Pedido interno: cerrar las pantallas secundarias para mostrar la pestaña elegida.
   static const volverAlInicio = '__volver__';
@@ -282,7 +284,7 @@ class AppState extends ChangeNotifier {
   Future<void> cargarDocumentos({bool silencioso = false}) async {
     try {
       final d = await api.getJson('/api/documentos');
-      if (d['ok'] == false) throw ApiError('${d['error'] ?? 'el backend no pudo listar los documentos'}');
+      if (d['ok'] == false) throw ApiError('${d['error'] ?? 'No pudimos cargar tus documentos. Intenta nuevamente en unos segundos.'}');
       backendOk = true;
       documentos = [for (final x in (d['documentos'] as List? ?? const [])) if (x is Map) Map<String, dynamic>.from(x)];
       final ids = documentos.map((x) => x['id']).toSet();
@@ -519,7 +521,7 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       terminar();
-      toast('Error de conexión con el backend', err: true);
+      toast(mensajeSinConexion, err: true);
       notifyListeners();
     }
   }
@@ -974,7 +976,7 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       msg.error = true;
-      msg.texto = 'Error de conexión con el backend.';
+      msg.texto = mensajeSinConexion;
     }
     msg.streaming = false;
     asistenteConsultando = false;
@@ -1010,7 +1012,7 @@ class AppState extends ChangeNotifier {
       final d = await api.postJson('/api/guia/preguntar', {'pregunta': t, 'pantalla': pantalla});
       r = d['ok'] == true ? '${d['texto']}' : '${d['error'] ?? 'No pude responder.'}';
     } catch (_) {
-      r = 'No hay conexión con el servidor.';
+      r = mensajeSinConexion;
     }
     ayudaMsgs.add((false, r));
     ayudaBuscando = false;
@@ -1130,7 +1132,7 @@ class AppState extends ChangeNotifier {
       if (acumulado.isEmpty) {
         msg.error = true;
         msg.texto = errorServidor.isNotEmpty
-            ? 'No se pudo obtener respuesta: $errorServidor'
+            ? mensajeAmigable(errorServidor, siTecnico: 'No pudimos obtener la respuesta. Intenta nuevamente en unos segundos.')
             : 'El agente no devolvió texto. Intenta de nuevo.';
       }
     } catch (_) {
@@ -1150,7 +1152,7 @@ class AppState extends ChangeNotifier {
         } catch (e) {
           if (msg.texto.isEmpty) {
             msg.error = true;
-            msg.texto = 'Error de conexión con el backend.';
+            msg.texto = mensajeSinConexion;
           }
         }
       }

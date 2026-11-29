@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import 'common.dart';
 
@@ -119,7 +120,7 @@ Future<void> mostrarDetalleVerificacion(BuildContext context, Map<String, dynami
           Text('${v['resumen'] ?? ''}', style: TextStyle(fontSize: Fs.md, color: c.text2)),
           if (v['motivo'] != null) ...[
             const SizedBox(height: 6),
-            Text('${v['motivo']}', style: TextStyle(fontSize: Fs.sm, color: c.text3)),
+            Text(mensajeAmigable(v['motivo']), style: TextStyle(fontSize: Fs.sm, color: c.text3)),
           ],
           const SizedBox(height: 10),
           Container(
@@ -128,7 +129,7 @@ Future<void> mostrarDetalleVerificacion(BuildContext context, Map<String, dynami
             child: Text(
               'El verificador comprueba que la respuesta sea fiel al documento (cifras, citas y período). '
               'No comprueba que el documento sea cierto.'
-              '${v['mismo_modelo'] == true ? ' Esta vez lo revisó el mismo modelo que escribió la respuesta, porque el otro no respondió.' : ''}',
+              '${v['mismo_modelo'] == true ? ' Esta vez la revisó la misma IA que escribió la respuesta, porque la otra no estaba disponible.' : ''}',
               style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.4),
             ),
           ),

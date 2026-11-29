@@ -66,7 +66,7 @@ const _secundarias = {
   'indicadores': 'Indicadores',
   'aprendizaje': 'Aprendizaje de los agentes',
   'competencia': 'Comparar con competencia',
-  'ajustes': 'Ajustes y estado',
+  'ajustes': 'Ajustes',
 };
 
 class Shell extends StatefulWidget {

@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -10,12 +9,11 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:directa_gg_app/core/api.dart';
-import 'package:directa_gg_app/core/bloqueo.dart';
+import 'package:directa_gg_app/core/mensajes.dart';
 import 'package:directa_gg_app/core/sev.dart';
 import 'package:directa_gg_app/core/store.dart';
 import 'package:directa_gg_app/core/theme.dart';
 import 'package:directa_gg_app/main.dart';
-import 'package:directa_gg_app/screens/bloqueo_screen.dart';
 import 'package:directa_gg_app/screens/indicadores_screen.dart' show semaforo;
 import 'package:directa_gg_app/screens/login_screen.dart';
 import 'package:directa_gg_app/screens/registro_screen.dart';
@@ -108,47 +106,27 @@ void main() {
     expect(() => api.getJson('/api/documentos'), throwsA(predicate((e) => '$e'.contains('vuelve a entrar'))));
   });
 
-  group('PIN en almacenamiento seguro', () {
-    setUp(() {
-      FlutterSecureStorage.setMockInitialValues({});
-      SharedPreferences.setMockInitialValues({});
-    });
+  test('los errores técnicos se muestran como mensajes simples', () {
+    expect(mensajeAmigable('Exception: Traceback (most recent call last): KeyError: x'), mensajeGenerico);
+    expect(mensajeAmigable('No se pudo generar el PDF: HTTP 500 Internal Server Error'),
+        'No se pudo generar el PDF. Intenta nuevamente en unos segundos.');
+    expect(mensajeAmigable('SocketException: Failed host lookup: capstone.onrender.com'), mensajeGenerico);
+    expect(mensajeAmigable("APIError {'code': 'PGRST116'}"), mensajeGenerico);
+    expect(mensajeAmigable('Todos los proveedores LLM fallaron: groq: 429'), mensajeGenerico);
+    // Los mensajes ya pensados para el usuario se conservan (sin el prefijo DIRECTA:).
+    expect(mensajeAmigable('DIRECTA: Tu RUT no es válido. Revisa el dígito verificador.'),
+        'Tu RUT no es válido. Revisa el dígito verificador.');
+    expect(mensajeAmigable('Indica el año de la memoria.'), 'Indica el año de la memoria.');
+  });
 
-    test('se guarda como hash, se verifica y cuenta los errores', () async {
-      await Bloqueo.definirPin('u1', '4821');
-      expect(await Bloqueo.tienePin('u1'), isTrue);
-      expect(await Bloqueo.modo('u1'), ModoBloqueo.pin);
-      expect(await Bloqueo.verificarPin('u1', '0000'), isFalse);
-      expect(await Bloqueo.intentosRestantes('u1'), Bloqueo.maxIntentos - 1);
-      expect(await Bloqueo.verificarPin('u1', '4821'), isTrue);
-      expect(await Bloqueo.intentosRestantes('u1'), Bloqueo.maxIntentos);
-      // El PIN en claro no queda guardado en ningún lado.
-      final todo = await const FlutterSecureStorage().readAll();
-      expect(todo.values.any((v) => v.contains('4821')), isFalse);
-      // Tampoco queda nada en SharedPreferences.
-      expect((await SharedPreferences.getInstance()).getKeys().where((k) => k.contains('bloqueo')), isEmpty);
-    });
-
-    test('es por usuario y quitar borra todo', () async {
-      await Bloqueo.definirPin('u1', '1111');
-      expect(await Bloqueo.tienePin('u2'), isFalse);
-      await Bloqueo.quitar('u1');
-      expect(await Bloqueo.tienePin('u1'), isFalse);
-      expect(await Bloqueo.modo('u1'), ModoBloqueo.ninguno);
-    });
-
-    test('pasa a almacenamiento seguro el PIN que dejó la versión anterior', () async {
-      // Una instalación vieja: PIN, sal y modo en SharedPreferences.
-      SharedPreferences.setMockInitialValues({
-        'directa.bloqueo.u9.pin': 'x',
-        'directa.bloqueo.u9.sal': 's',
-        'directa.bloqueo.u9.modo': 'huella',
-      });
-      expect(await Bloqueo.modo('u9'), ModoBloqueo.huella);
-      final p = await SharedPreferences.getInstance();
-      expect(p.getKeys().where((k) => k.contains('bloqueo')), isEmpty);
-      expect(await const FlutterSecureStorage().read(key: 'directa.bloqueo.u9.pin'), 'x');
-    });
+  test('un error del servidor llega a la pantalla sin detalles técnicos', () async {
+    final api = Api('http://x', client: MockClient((_) async => http.Response(
+        '{"ok":false,"error":"Gemini HTTP 400: {\\"error\\": {\\"code\\": 400}}"}', 200,
+        headers: {'content-type': 'application/json'})));
+    final r = await api.getJson('/api/dashboard/d') as Map;
+    expect(r['error'], mensajeGenerico);
+    final caido = Api('http://x', client: MockClient((_) async => throw Exception('connection refused')));
+    expect(() => caido.getJson('/api/documentos'), throwsA(predicate((e) => '$e' == mensajeSinConexion)));
   });
 
   test('las 14 rutas de preguntas guía tienen 6 preguntas en tres niveles', () {
@@ -169,26 +147,6 @@ void main() {
   for (final tam in tamanos) {
     final nombre = '${tam.width.toInt()}x${tam.height.toInt()}';
 
-    testWidgets('bloqueo con PIN cabe con letra grande y teclado abierto ($nombre, texto ${textoSistema}x)', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await _enCelular(tester, tam, () async {
-        final pantallas = <Widget>[
-          PantallaBloqueo(uid: 'u1', onAbierta: () {}),
-          const CrearPinScreen(),
-          const ConfirmarPinScreen(uid: 'u1'),
-        ];
-        for (final pantalla in pantallas) {
-          _paso('${pantalla.runtimeType} $nombre');
-          await tester.pumpWidget(MaterialApp(theme: AppTheme.build(Brightness.light), home: pantalla));
-          await _esperar(tester, 2);
-          tester.view.viewInsets = FakeViewPadding(bottom: 300 * tester.view.devicePixelRatio);
-          await _esperar(tester, 2);
-          tester.view.resetViewInsets();
-          await _esperar(tester, 2);
-        }
-      });
-    }, timeout: const Timeout(Duration(minutes: 2)));
-
     testWidgets('login y registro caben con el teclado abierto ($nombre, texto ${textoSistema}x)', (tester) async {
       await _enCelular(tester, tam, () async {
         for (final pantalla in const [LoginScreen(), RegistroScreen()]) {
@@ -201,6 +159,7 @@ void main() {
           tester.view.resetViewInsets();
           await _esperar(tester, 2);
           expect(find.textContaining('demo'), findsNothing);
+          expect(find.textContaining('ervidor'), findsNothing, reason: 'el login no muestra el estado del servidor');
         }
       });
     }, timeout: const Timeout(Duration(minutes: 2)));
@@ -336,7 +295,7 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
   for (final (label, titulo) in const [
     ('Memoria', '¿Qué quieres hacer?'),
     ('Gestión', 'Informe del directorio'),
-    ('Más', 'Ajustes y estado del sistema'),
+    ('Más', 'Tu cuenta, contraseña, tema'),
   ]) {
     _paso(label);
     await tab(label);
@@ -368,7 +327,7 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
     ('indicadores', 'KPI — ¿Cómo vamos?'),
     ('aprendizaje', 'POR REVISAR'),
     ('competencia', 'Todavía no hay competidores'),
-    ('ajustes', 'Servidor conectado'),
+    ('ajustes', 'Cambiar contraseña'),
   ]) {
     _paso(id);
     st.go(id);
@@ -395,6 +354,10 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
       expect(find.text('Cerrar sesión'), findsOneWidget);
       expect(find.text('Cambiar contraseña'), findsOneWidget);
       expect(find.textContaining('demo', findRichText: true), findsNothing);
+      // Sin PIN, huella ni datos técnicos del servidor o de la IA.
+      for (final tecnico in ['desbloquear', 'Huella', 'PIN', 'Servidor', 'servidor', 'Groq', 'NVIDIA', 'Gemini', 'URL']) {
+        expect(find.textContaining(tecnico, findRichText: true), findsNothing, reason: 'Ajustes muestra "$tecnico"');
+      }
       await tester.tap(find.text('Agregar mi nombre'));
       await _esperar(tester, 4);
       expect(find.text('Tu nombre'), findsOneWidget);

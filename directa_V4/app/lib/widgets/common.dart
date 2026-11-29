@@ -459,24 +459,6 @@ class _AvisoServidor extends StatelessWidget {
       builder: (context, _) {
         final c = context.c;
         final sv = ServidorEstado.instance;
-        if (sv.desactualizado) {
-          return GgCard(
-            borderColor: c.med,
-            color: c.med.withValues(alpha: 0.09),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Icon(Icons.system_update_alt, color: c.med),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('El servidor está desactualizado', style: TextStyle(fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 2),
-                  Text('Los PDF nuevos, la lectura de documentos y la memoria por tipos necesitan la última versión del backend en Render. Pide que lo desplieguen.',
-                      style: TextStyle(fontSize: Fs.sm, height: 1.35, color: c.text2)),
-                ]),
-              ),
-            ]),
-          );
-        }
         if (st.backendOk) return const SizedBox.shrink();
         if (sv.estado == EstadoServidor.despertando) {
           return GgCard(
@@ -487,14 +469,14 @@ class _AvisoServidor extends StatelessWidget {
                 Container(
                   width: 38, height: 38,
                   decoration: BoxDecoration(color: c.info.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(11)),
-                  child: Icon(Icons.dns_outlined, color: c.info, size: 20),
+                  child: Icon(Icons.hourglass_top_rounded, color: c.info, size: 20),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('Despertando el servidor…', style: TextStyle(fontWeight: FontWeight.w700, fontSize: Fs.body)),
+                    const Text('Preparando tus datos…', style: TextStyle(fontWeight: FontWeight.w700, fontSize: Fs.body)),
                     const SizedBox(height: 2),
-                    Text('Puede tardar hasta un minuto la primera vez. Tus datos aparecerán solos.',
+                    Text('La primera vez puede tardar hasta un minuto. Tus datos aparecerán solos.',
                         style: TextStyle(fontSize: Fs.sm, height: 1.35, color: c.text2)),
                   ]),
                 ),
@@ -509,8 +491,6 @@ class _AvisoServidor extends StatelessWidget {
                   backgroundColor: c.track,
                 ),
               ),
-              const SizedBox(height: 6),
-              Text('Intento ${sv.intento} de ${ServidorEstado.maxIntentos}', style: TextStyle(fontSize: Fs.xs, color: c.text3)),
             ]),
           );
         }
@@ -522,12 +502,7 @@ class _AvisoServidor extends StatelessWidget {
               Icon(Icons.cloud_off, color: c.crit),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text(mensajeSinConexion, style: TextStyle(fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 4),
-                  Text('Dirección usada: ${st.apiUrl}. Puedes cambiarla en Más → Ajustes y estado.',
-                      style: TextStyle(fontSize: Fs.sm, color: c.text2)),
-                ]),
+                child: Text(mensajeSinConexion, style: TextStyle(fontWeight: FontWeight.w700)),
               ),
             ]),
             const SizedBox(height: 12),

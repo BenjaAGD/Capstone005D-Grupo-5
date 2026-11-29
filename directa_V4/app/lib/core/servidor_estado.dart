@@ -4,8 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// Mensaje único cuando no hay conexión (login y avisos dentro de la app).
-const mensajeSinConexion = 'No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.';
+// Mensaje único cuando no hay conexión (login y avisos dentro de la app).
+export 'mensajes.dart' show mensajeSinConexion;
 
 enum EstadoServidor { desconocido, despertando, enLinea, sinConexion }
 

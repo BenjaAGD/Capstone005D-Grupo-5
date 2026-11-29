@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../core/models.dart';
 import '../core/saver.dart';
 import '../core/store.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/trabajo_memoria.dart';
@@ -304,7 +305,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
       }
       error = null;
     } catch (e) {
-      error = '$e';
+      error = mensajeAmigable(e);
     }
     if (mounted) setState(() => cargando = false);
   }
@@ -641,7 +642,7 @@ class _PerfilTonoState extends State<PerfilTono> {
       _llenar();
       error = null;
     } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
+      error = mensajeAmigable(e);
     }
     if (mounted) setState(() => cargando = false);
   }
@@ -660,7 +661,7 @@ class _PerfilTonoState extends State<PerfilTono> {
       _llenar();
       st.toast(ok);
     } catch (e) {
-      st.toast(e.toString().replaceFirst('Exception: ', ''), err: true);
+      st.toast(mensajeAmigable(e), err: true);
     }
     if (mounted) setState(() => trabajando = false);
   }

@@ -83,7 +83,7 @@ class _Progreso extends StatelessWidget {
       'analisis' => 'Analizando con $total agentes',
       'listo' => 'Listo',
       _ when p['estado'] == 'Error' || (p['motivo'] != null && '${p['motivo']}'.isNotEmpty) =>
-        'Falló: ${p['motivo'] ?? 'no se pudo indexar el documento'}. Vuelve a subirlo.',
+        'No pudimos procesar el documento. Vuelve a subirlo en unos segundos.',
       _ => '${p['estado'] ?? 'Procesando'}',
     };
     return Padding(

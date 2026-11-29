@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../core/saver.dart';
 import '../core/store.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -129,7 +130,7 @@ class _IndicadoresScreenState extends State<IndicadoresScreen> {
       sug = Map<String, dynamic>.from(r);
     } catch (e) {
       sug = null;
-      errorSug = e.toString().replaceFirst('Exception: ', '');
+      errorSug = mensajeAmigable(e);
     }
     if (mounted) setState(() => cargando = false);
   }
@@ -273,7 +274,7 @@ class _IndicadoresScreenState extends State<IndicadoresScreen> {
       st.toast('Acción sugerida escrita en el plan. Revísala y toca «Guardar cambios».');
     } catch (e) {
       st.toast(
-        'No se pudo sugerir: ${e.toString().replaceFirst('Exception: ', '')}',
+        'No se pudo sugerir: ${mensajeAmigable(e)}',
         err: true,
       );
     }
@@ -716,7 +717,7 @@ class _FormIndicadorState extends State<_FormIndicador> {
       poner('responsable', r['responsable']);
       iaMsg = 'Listo: completé solo los campos vacíos. Ingresa el valor actual y revisa meta y límite.';
     } catch (e) {
-      iaMsg = 'No se pudo: ${e.toString().replaceFirst('Exception: ', '')}';
+      iaMsg = 'No se pudo: ${mensajeAmigable(e)}';
     }
     if (mounted) setState(() => ia = false);
   }

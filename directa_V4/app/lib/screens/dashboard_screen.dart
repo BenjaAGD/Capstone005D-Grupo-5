@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/saver.dart';
 import '../core/sev.dart';
 import '../core/store.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -89,7 +90,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       error = null;
       unawaited(_cargarCobertura(id));
     } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
+      error = mensajeAmigable(e);
       data = null;
     }
     if (mounted) setState(() => cargando = false);
@@ -156,7 +157,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (r['ok'] != true) throw Exception(r['error'] ?? 'No se pudo comparar');
       cmp = Map<String, dynamic>.from(r);
     } catch (e) {
-      cmpError = e.toString().replaceFirst('Exception: ', '');
+      cmpError = mensajeAmigable(e);
     }
     if (mounted) setState(() => cmpCargando = false);
   }
