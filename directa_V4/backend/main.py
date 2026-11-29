@@ -162,6 +162,9 @@ MAX_TOKENS_CHAT = _entero_env("MAX_TOKENS_CHAT", 3000 if _CONTEXTO_GRANDE else 1
 ANALISIS_MAX_PARTES = _entero_env("ANALISIS_MAX_PARTES", 6 if _CONTEXTO_GRANDE else 1)
 ANALISIS_SOLAPE_FRAGMENTOS = _entero_env("ANALISIS_SOLAPE_FRAGMENTOS", 2)
 RESUMEN_PREVIO_CHARS = 1200 if _CONTEXTO_GRANDE else 400
+# Chat y verificador: una tabla partida en la búsqueda se reemplaza por la tabla completa si mide
+# hasta esto (migracion_v10). Más larga, se dejan solo los trozos encontrados.
+MAX_CHARS_TABLA_COMPLETA = _entero_env("MAX_CHARS_TABLA_COMPLETA", 12000 if _CONTEXTO_GRANDE else 4000)
 
 SCORE_DESDE_SENALES = os.getenv("SCORE_DESDE_SENALES", "1") != "0"
 PENALIZACION_SEVERIDAD = {"crítica": 30, "alta": 15, "media": 6, "baja": 2}
@@ -304,6 +307,82 @@ def guardar_chunks_batch(document_id, items):
             n1 = _contar_chunks_doc(document_id)
             if n0 is not None and n1 is not None and n1 >= n0 + len(payload):
                 return  # el lote sí se había guardado: no se repite
+
+
+# Tablas completas y búsqueda por palabras (migracion_v10). Si la migración no está aplicada, la
+# función se apaga 10 minutos y todo sigue como antes (solo búsqueda por significado).
+_V10_APAGADO_HASTA = {"tablas": 0.0, "texto": 0.0}
+
+
+def _v10_activo(que):
+    return time.time() >= _V10_APAGADO_HASTA[que]
+
+
+def _v10_apagar(que, error):
+    if _v10_activo(que):
+        print(f"[V10] {que} no disponible ({str(error)[:160]}); ¿falta correr migracion_v10_tablas_y_busqueda.sql?",
+              flush=True)
+    _V10_APAGADO_HASTA[que] = time.time() + 600
+
+
+def guardar_tablas_documento(document_id, bloques):
+    """Guarda cada tabla del documento completa, con su página. Devuelve cuántas guardó."""
+    filas = []
+    for texto, pagina in bloques:
+        for t in extraccion.tablas_de_texto(texto or ""):
+            filas.append({"document_id": document_id, "page_number": pagina, "orden": len(filas),
+                          "titulo": t["titulo"][:300], "encabezado": t["encabezado"], "filas": t["filas"],
+                          "markdown": t["markdown"]})
+    if not filas or not _v10_activo("tablas"):
+        return 0
+    try:
+        # Si el mismo documento se vuelve a subir, sus tablas anteriores no se duplican.
+        supabase.table("document_tablas").delete().eq("document_id", document_id).execute()
+        for i in range(0, len(filas), 100):
+            supabase.table("document_tablas").insert(filas[i:i + 100]).execute()
+        print(f"[TABLAS] {len(filas)} tablas completas guardadas", flush=True)
+        return len(filas)
+    except Exception as e:  # noqa: BLE001 - sin la tabla, el documento se procesa igual
+        _v10_apagar("tablas", e)
+        return 0
+
+
+def completar_tablas(document_id, chunks, max_chars=None):
+    """Si un fragmento es un trozo de una tabla, lo reemplaza por la tabla completa (con su título y
+    encabezado), una sola vez por tabla. Las tablas más largas que `max_chars` quedan como estaban."""
+    max_chars = max_chars or MAX_CHARS_TABLA_COMPLETA
+    candidatos = [c for c in chunks if extraccion.es_fragmento_de_tabla(c.get("content"))]
+    paginas = sorted({c.get("page_number") for c in candidatos if c.get("page_number") is not None})
+    if not paginas or not _v10_activo("tablas"):
+        return chunks
+    try:
+        resp = (supabase.table("document_tablas").select("id, page_number, titulo, markdown")
+                .eq("document_id", document_id).in_("page_number", paginas).limit(300).execute())
+        tablas = resp.data or []
+    except Exception as e:  # noqa: BLE001
+        _v10_apagar("tablas", e)
+        return chunks
+    if not tablas:
+        return chunks
+    salida, usadas = [], set()
+    for c in chunks:
+        contenido = c.get("content") or ""
+        if not extraccion.es_fragmento_de_tabla(contenido):
+            salida.append(c)
+            continue
+        t = extraccion.tabla_de_fragmento(contenido, [x for x in tablas if x.get("page_number") == c.get("page_number")])
+        if not t:
+            salida.append(c)
+            continue
+        if t["id"] in usadas:
+            continue  # otro trozo de esta tabla ya va completo
+        completa = t.get("markdown") or ""
+        if len(completa) > max_chars or len(completa) <= len(contenido):
+            salida.append(c)
+            continue
+        usadas.add(t["id"])
+        salida.append({**c, "content": completa, "tabla_completa": True})
+    return salida
 
 
 def _obtener_analisis_guardado(document_id, agente_key):
@@ -1304,7 +1383,7 @@ def _analizar_grupo(document_id, agentes_keys, resumenes_previos=None, grupo=Non
             continue
         resultados[key] = _normalizar_resultado_analisis(r)
     if resultados:
-        _verificar_senales_grupo(resultados, chunks)
+        _verificar_senales_grupo(resultados, chunks, document_id)
     for key, r in resultados.items():
         _guardar_analisis(document_id, key, r)
 
@@ -1328,14 +1407,19 @@ def _recalcular_score(r):
     return r
 
 
-def _verificar_senales_grupo(resultados, chunks):
+def _fragmentos_verificador(document_id, resultados, chunks):
+    elegidos = _fragmentos_para_verificar(resultados, chunks)
+    return completar_tablas(document_id, elegidos) if document_id else elegidos
+
+
+def _verificar_senales_grupo(resultados, chunks, document_id=None):
     """Frente B en el análisis: solo las señales de severidad alta o crítica pasan por el verificador
     (una llamada por ola, con otro modelo). Una señal contradicha por el documento baja a 'baja'."""
     if not verificador.VERIFICAR_ANALISIS:
         return None
     try:
         resumen = verificador.verificar_senales(resultados, chunks,
-                                                fragmentos_ia=_fragmentos_para_verificar(resultados, chunks))
+                                                fragmentos_ia=_fragmentos_verificador(document_id, resultados, chunks))
     except Exception as e:
         print(f"[VERIFICADOR] No se pudieron verificar las señales: {e}", flush=True)
         return None
@@ -1483,6 +1567,8 @@ def _procesar_documento_bg(document_id, ruta_temporal, nombre_archivo):
             for sub in extraccion.dividir_en_fragmentos(texto):
                 if sub.strip():
                     items.append({"content": sub.strip(), "page_number": pagina})
+        # Cada tabla también se guarda completa, para que el chat y el verificador no la vean en trozos.
+        guardar_tablas_documento(document_id, bloques)
         total_items = len(items)
         estimado_embed = int(total_items * SEGUNDOS_POR_CHUNK_EMBEDDING) + 5
         estimado_analisis = len(GRUPOS_ANALISIS) * (SEGUNDOS_POR_GRUPO + PAUSA_ENTRE_GRUPOS)
@@ -1808,13 +1894,52 @@ async def subir_informe(document_id: str = Form(...), archivo: UploadFile = File
             os.remove(ruta_temporal)
         return {"ok": False, "error": str(e)}
 
+def _buscar_chunks_texto(document_id, pregunta, limite):
+    """Búsqueda por palabras exactas (cifras, años, siglas, nombres). [] si falta la migración v10."""
+    if not _v10_activo("texto") or not (pregunta or "").strip():
+        return []
+    try:
+        rpc = supabase.rpc("buscar_chunks_texto", {
+            "p_document_id": document_id, "p_consulta": pregunta[:500], "p_limite": limite,
+        }).execute()
+        return rpc.data or []
+    except Exception as e:  # noqa: BLE001
+        _v10_apagar("texto", e)
+        return []
+
+
+def combinar_busquedas(por_significado, por_texto, limite, k=60):
+    """Une las dos búsquedas con "reciprocal rank fusion": cada fragmento suma 1/(k + posición) en
+    cada lista donde aparece. Lo que ambas encuentran sube; lo que solo una encuentra también entra."""
+    puntaje, filas = {}, {}
+    for lista in (por_significado or [], por_texto or []):
+        for pos, c in enumerate(lista):
+            clave = c.get("id") or (c.get("page_number"), (c.get("content") or "")[:200])
+            puntaje[clave] = puntaje.get(clave, 0.0) + 1.0 / (k + pos + 1)
+            if clave not in filas:
+                filas[clave] = dict(c)
+    salida = []
+    for clave in sorted(puntaje, key=lambda x: -puntaje[x])[:limite]:
+        fila = filas[clave]
+        fila.pop("rango", None)
+        if fila.get("similarity") is None:
+            fila["similarity"] = 0.0
+        salida.append(fila)
+    return salida
+
+
 def buscar_chunks(document_id, pregunta, match_threshold=0.05, match_count=8):
+    """Fragmentos para responder: búsqueda por significado + búsqueda por palabras exactas."""
     emb = generar_embedding_pregunta(pregunta)
     rpc = supabase.rpc("match_document_chunks", {
         "query_embedding": emb, "match_threshold": match_threshold,
         "match_count": match_count, "p_document_id": document_id,
     }).execute()
-    return rpc.data or []
+    por_significado = rpc.data or []
+    por_texto = _buscar_chunks_texto(document_id, pregunta, match_count)
+    if not por_texto:
+        return por_significado
+    return combinar_busquedas(por_significado, por_texto, match_count)
 
 
 def _construir_contexto_analisis_para_chat(analisis, agente_foco=None):
@@ -2059,6 +2184,7 @@ def _preparar_chat(pregunta, document_id, agente, historial, extra=None):
     hist = _parsear_historial(historial)
     chunks = _agregar_inicio_documento(
         document_id, ampliar_chunks(document_id, buscar_chunks(document_id, _pregunta_para_busqueda(pregunta, hist)), pregunta), pregunta)
+    chunks = completar_tablas(document_id, chunks)
     analisis = _obtener_todos_los_analisis(document_id)
     agente_foco = agente if agente in analisis else None
     prompts = None
@@ -2170,7 +2296,7 @@ def verificar_texto(document_id: str = Form(...), pregunta: str = Form(""), resp
     Recupera los fragmentos con la misma búsqueda del chat."""
     try:
         base = pregunta or respuesta[:300]
-        chunks = ampliar_chunks(document_id, buscar_chunks(document_id, base), base)
+        chunks = completar_tablas(document_id, ampliar_chunks(document_id, buscar_chunks(document_id, base), base))
         v = verificador.verificar_respuesta(pregunta, respuesta, chunks, corregir=corregir == "1",
                                             mismo_modelo_que=_ia_mod.LLM_PRIMARY)
         return {"ok": True, "verificacion": v}
@@ -2205,7 +2331,7 @@ def verificar_analisis_iniciar(document_id: str):
                 if claves:
                     chunks = seleccionar_chunks_para_grupo(document_id, claves, max_chars=g.get("contexto_chars"))
                     res = {k: guardados[k] for k in claves}
-                    resumen = _verificar_senales_grupo(res, chunks) or {}
+                    resumen = _verificar_senales_grupo(res, chunks, document_id) or {}
                     if resumen.get("error"):
                         job["errores"].append(f"{g['nombre']}: {resumen['error']}")
                     for k, r in res.items():
@@ -2358,11 +2484,11 @@ def _sugerir_respuestas(document_id, items):
         bloques, frags_por_id = [], {}
         for it in lote:
             try:
-                ch = ampliar_chunks(document_id, buscar_chunks(document_id, it["pregunta"], match_count=4), it["pregunta"], max_total=5)
+                ch = completar_tablas(document_id, ampliar_chunks(document_id, buscar_chunks(document_id, it["pregunta"], match_count=4), it["pregunta"], max_total=5))
             except Exception:
                 ch = []
             frags_por_id[it["id"]] = ch
-            contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] {(c.get('content') or '')[:3200]}" for c in ch)
+            contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] {(c.get('content') or '')[:MAX_CHARS_TABLA_COMPLETA if c.get('tabla_completa') else 3200]}" for c in ch)
             bloques.append(f"### PREGUNTA {it['id']} ({_nombre_corto_agente(it['agente'])})\n{it['pregunta']}\n"
                            f"FRAGMENTOS:\n{contexto or '(sin fragmentos)'}")
         sistema = (

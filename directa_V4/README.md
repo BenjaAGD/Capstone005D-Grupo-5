@@ -111,10 +111,11 @@ Si esas tablas no existen, la app funciona igual, pero valoraciones, lecciones y
 2. Despliega el backend nuevo.
 3. Recién entonces pega `backend/migracion_v8_seguridad.sql` en el SQL Editor de Supabase y revisa los 3 resultados finales (0 políticas abiertas; todas las cuentas y documentos con empresa).
 4. Después pega `backend/migracion_v9_perfiles.sql`: crea la tabla `perfiles` con el RUT único, hace que una cuenta sin confirmar (de más de 24 horas) ya no bloquee el RUT y elimina la tabla `usuarios`, que no se usaba.
+5. Por último pega `backend/migracion_v10_tablas_y_busqueda.sql`: guarda cada tabla completa y agrega la búsqueda por palabras exactas. Si no se corre, el backend funciona igual que antes (solo búsqueda por significado).
 
 **En la app:** se entra solo con correo y contraseña (no hay PIN ni huella), el respaldo automático de Android está desactivado y la app nunca muestra datos técnicos: los errores se ven como mensajes simples ("No pudimos conectar. Intenta nuevamente en unos segundos.") y el detalle queda en los registros del backend. La insignia del perfil dice "RUT válido": solo comprueba el dígito verificador, no que el RUT sea de esa persona.
 
-Pruebas del backend (sin llaves): `cd backend && python -m unittest test_seguridad test_ia_gemini test_analisis_documentos -v`.
+Pruebas del backend (sin llaves): `cd backend && python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda -v`.
 
 ### 3.1b Proveedor de IA y análisis completo
 Los 14 agentes, el chat y el verificador pasan por `ia_config.py`. **Gemini es el proveedor principal** si existe `GEMINI_API_KEY`; si no, se usa Groq.
@@ -130,6 +131,10 @@ Los 14 agentes, el chat y el verificador pasan por `ia_config.py`. **Gemini es e
 | `GROQ_API_KEY_1` | — | Respaldo y verificador cuando Gemini redacta |
 
 **Análisis sin cortes:** el documento se lee completo (PDF con tablas detectadas por `pdfplumber`, Word en orden con sus tablas, Excel por hojas con encabezados y CSV). Cada tabla se guarda en Markdown con su título y nunca se mezcla con el texto. Si lo relevante no cabe en un llamado, se analiza por partes con solape y se combina. Los límites (`CONTEXTO_MAX_CHARS`, `MAX_TOKENS_GRUPO`, `ANALISIS_MAX_PARTES`, `MAX_TOKENS_CHAT`) se ajustan solos según el proveedor y se pueden cambiar por variable. Si una respuesta se corta por límite, el registro muestra `finish=length` o `MAX_TOKENS`. Los documentos subidos antes de este cambio hay que volver a subirlos.
+
+**Respuestas más precisas (migración v10):**
+- **Búsqueda mixta:** el chat, el verificador y Preparar mi reunión combinan la búsqueda por significado con una búsqueda por palabras exactas (cifras, años, siglas, nombres; sin importar tildes). Funciona también con los documentos ya subidos.
+- **Tablas completas:** al subir un documento, cada tabla se guarda entera en `document_tablas`. Si la búsqueda encuentra un trozo de una tabla, la IA recibe la tabla completa con su título y encabezado (hasta `MAX_CHARS_TABLA_COMPLETA`: 12.000 caracteres con Gemini, 4.000 con Groq). El verificador le da hasta `VERIFICADOR_MAX_CHARS_TABLA` (6.000) sin pasar su total de siempre. Para los documentos ya subidos hay que volver a subirlos.
 
 ### 3.2 Verificación de respuestas
 Cada respuesta del chat y cada señal alta o crítica del análisis pasa por tres capas:

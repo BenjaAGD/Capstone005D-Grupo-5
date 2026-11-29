@@ -137,6 +137,57 @@ def dividir_en_fragmentos(texto, tam=TAM_FRAGMENTO, solape=SOLAPE_FRAGMENTO, max
     return salida
 
 
+# --------------------------------------------------------------------------- tablas completas
+
+def _celdas_fila(linea):
+    l = (linea or "").strip()
+    if l.startswith("|"):
+        l = l[1:]
+    if l.endswith("|"):
+        l = l[:-1]
+    return [c.strip() for c in l.split("|")]
+
+
+def _es_separador(linea):
+    return bool(re.match(r"^\|?[\s:\-|]+\|?$", (linea or "").strip())) and "-" in linea
+
+
+def tablas_de_texto(texto):
+    """Cada tabla del texto, completa: [{'titulo', 'encabezado', 'filas', 'markdown'}].
+    El markdown es el mismo que tendría el fragmento si la tabla no se partiera."""
+    salida = []
+    for b in _bloques(texto):
+        if b[0] != "tabla" or not b[3]:
+            continue
+        titulo, encabezado, filas = b[1], b[2], b[3]
+        nombre = titulo[len("Tabla:"):].strip() if titulo.startswith("Tabla:") else titulo.strip()
+        salida.append({
+            "titulo": nombre,
+            "encabezado": _celdas_fila(encabezado[0]),
+            "filas": [_celdas_fila(f) for f in filas if not _es_separador(f)],
+            "markdown": ((titulo + "\n") if titulo else "") + "\n".join(encabezado) + "\n" + "\n".join(filas),
+        })
+    return salida
+
+
+def es_fragmento_de_tabla(contenido):
+    return any(_es_linea_tabla(l) for l in (contenido or "").splitlines())
+
+
+def tabla_de_fragmento(contenido, tablas):
+    """De `tablas` (dicts con 'markdown'), la tabla a la que pertenece este fragmento: la que
+    contiene su primera fila de datos (o su encabezado, si el fragmento no trae filas)."""
+    filas = [l.strip() for l in (contenido or "").splitlines() if _es_linea_tabla(l) and not _es_separador(l)]
+    if not filas:
+        return None
+    clave = filas[1] if len(filas) > 1 else filas[0]
+    for t in tablas or []:
+        lineas = {l.strip() for l in (t.get("markdown") or "").splitlines()}
+        if clave in lineas and filas[0] in lineas:
+            return t
+    return None
+
+
 # --------------------------------------------------------------------------- PDF
 
 def _tabla_valida(filas):

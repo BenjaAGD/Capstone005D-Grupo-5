@@ -37,6 +37,10 @@ MODO_SUBAGENTES = os.getenv("VERIFICADOR_SUBAGENTES", "unificado").strip().lower
 MAX_AFIRMACIONES = 12
 MAX_CHARS_FRAGMENTO = 1800  # las tablas en Markdown ocupan más que el texto
 MAX_FRAGMENTOS = 14
+# Una tabla completa entra hasta este largo; el total queda igual que antes (14 x 1800), para no pasar
+# el límite de tokens por minuto del verificador (Groq, plan gratis).
+MAX_CHARS_TABLA = int(os.getenv("VERIFICADOR_MAX_CHARS_TABLA") or 6000)
+MAX_CHARS_TOTAL = int(os.getenv("VERIFICADOR_MAX_CHARS_TOTAL") or MAX_CHARS_FRAGMENTO * MAX_FRAGMENTOS)
 
 ESTADOS = ("respaldada", "parcial", "no_respaldada", "contradicha")
 SELLOS = {
@@ -514,9 +518,18 @@ def _prompt_verificador(claves):
 
 
 def _formatear_fragmentos(fragmentos):
-    partes = []
+    """Fragmentos numerados F1..Fn para el revisor. Una tabla completa (migracion_v10) tiene más espacio
+    que un fragmento de texto; el total no pasa de MAX_CHARS_TOTAL. Si se acaba el espacio se dejan
+    fuera los últimos (nunca uno del medio, para que la numeración siga calzando)."""
+    partes, usado = [], 0
     for i, f in enumerate(fragmentos[:MAX_FRAGMENTOS], 1):
-        partes.append(f"[F{i} · Página {f.get('page_number') or '?'}]\n{(f.get('content') or '')[:MAX_CHARS_FRAGMENTO]}")
+        disponible = MAX_CHARS_TOTAL - usado
+        if partes and disponible < 300:
+            break
+        tope = MAX_CHARS_TABLA if f.get("tabla_completa") else MAX_CHARS_FRAGMENTO
+        texto = (f.get("content") or "")[:min(tope, disponible)]
+        usado += len(texto)
+        partes.append(f"[F{i} · Página {f.get('page_number') or '?'}]\n{texto}")
     return "\n\n".join(partes)
 
 
