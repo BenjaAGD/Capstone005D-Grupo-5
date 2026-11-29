@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/models.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -71,7 +72,7 @@ class _DetalleAnalisisScreenState extends State<DetalleAnalisisScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const PageHead(
         title: 'Detalle del análisis',
-        subtitle: 'Revisa qué ocurrió con cada agente y reintenta los errores técnicos.',
+        subtitle: 'Revisa qué ocurrió con cada agente y vuelve a intentar los que no terminaron.',
       ),
       GgCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -96,7 +97,7 @@ class _DetalleAnalisisScreenState extends State<DetalleAnalisisScreen> {
             if (pendientes > 0) _Conteo(texto: '$pendientes pendientes', color: c.text3),
           ]),
           const SizedBox(height: 10),
-          Text('Un agente sin fragmentos significa que no recuperó texto útil para analizar. No necesariamente indica un error del servidor.',
+          Text('Un agente sin fragmentos significa que no encontró en el documento texto útil para su área.',
               style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.4)),
         ]),
       ),
@@ -194,13 +195,9 @@ class _AgenteCard extends StatelessWidget {
           Expanded(child: Text(nombre, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: Fs.body))),
           _Conteo(texto: etiqueta, color: color),
         ]),
-        if (registro['codigo_error'] != null) ...[
-          const SizedBox(height: 10),
-          Text('Código: ${registro['codigo_error']}', style: TextStyle(color: c.accentText, fontSize: Fs.xs, fontWeight: FontWeight.w700)),
-        ],
         if (registro['mensaje'] != null && '${registro['mensaje']}'.trim().isNotEmpty) ...[
           const SizedBox(height: 5),
-          Text('${registro['mensaje']}', style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.4)),
+          Text(mensajeAmigable(registro['mensaje']), style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.4)),
         ],
         if (registro['intentos'] != null && (registro['intentos'] as num).toInt() > 0) ...[
           const SizedBox(height: 6),

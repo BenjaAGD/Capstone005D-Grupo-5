@@ -52,6 +52,10 @@ FAQ = [
     (["comparar", "comparacion", "competencia", "otra empresa"], "En el Dashboard, «Comparar con otro documento» muestra qué mejoró o empeoró entre dos documentos (otro período u otra empresa si subiste su memoria). Un módulo completo de competencia aún está pendiente."),
     (["informe", "pdf", "directorio"], "En «Informe IA» eliges qué incluir y descargas el PDF formal para el directorio. Dashboard, Indicadores y Memoria tienen su propio PDF."),
     (["excel", "plan de accion"], "El botón «Excel» del Dashboard descarga el plan de acción en una planilla ordenada, con encabezado fijo para filtrar."),
+    (["contrasena", "clave", "password"],
+     "Ve a Más → Ajustes y toca «Cambiar contraseña». Te enviaremos un enlace a tu correo; ábrelo desde el celular y elige la nueva contraseña."),
+    (["tamano de letra", "letra", "tema oscuro", "modo oscuro"],
+     "En Más → Ajustes, en «Apariencia», puedes activar el tema oscuro y ajustar el tamaño de letra con la barra."),
     (["lento", "demora", "carga"], "Los módulos quedan cargados en segundo plano. Si algo tarda, pulsa «Actualizar datos». Los análisis se guardan, así que no se recalculan."),
     (["preguntar", "chat"], "En «Preguntar» eliges un agente y consultas el documento activo. Cada agente responde en cuatro partes (hallazgo, lo que preguntará el directorio, respuesta sugerida y qué falta) y la respuesta lleva el sello del verificador. También puedes preguntar desde el botón del asistente en cualquier pantalla."),
 ]

@@ -42,6 +42,7 @@ from agentes import obtener_agente, listar_agentes, listar_agentes_soporte
 import agentes as _agentes_mod
 import ia_config as _ia_mod
 import verificador
+import extraccion
 from starlette.concurrency import run_in_threadpool
 
 
@@ -135,15 +136,35 @@ diagnosticos_en_memoria = {}
 jobs_analisis = {}
 
 CHUNKS_POR_AGENTE = 12
-CHUNKS_POR_GRUPO = 30            
-CHARS_POR_CHUNK = 1000           
+
+
+def _entero_env(nombre, defecto):
+    v = (os.getenv(nombre) or "").strip()
+    return int(v) if v else defecto
+
+
+# Cuánto del documento ve cada grupo de agentes y cuánto puede responder, SEGÚN EL PROVEEDOR.
+# Con Groq (plan gratis, pocos tokens por minuto) el documento se recortaba a 9.000 caracteres por
+# grupo: 2 o 3 páginas de una memoria de 150. Gemini admite ~1M de tokens de contexto, así que cada
+# grupo recibe todo lo relevante y, si no cabe, el documento se analiza por partes (ver
+# _analizar_grupo). Todo se puede ajustar por variable de entorno.
+_CONTEXTO_GRANDE = _ia_mod.AI_PROVIDER == "gemini"
+CHUNKS_POR_GRUPO = _entero_env("CHUNKS_POR_GRUPO", 5000 if _CONTEXTO_GRANDE else 30)
+CHARS_POR_CHUNK = 4000           # solo para estimar costo; los fragmentos entran completos al prompt
 
 REINTENTAR_ANALISIS = os.getenv("REINTENTAR_ANALISIS", "1").strip().lower() not in ("0", "false", "no")
-CONTEXTO_MAX_CHARS = int(os.getenv("CONTEXTO_MAX_CHARS", "9000"))
-CONTEXTO_MAX_CHARS_INTEGRADORES = int(os.getenv("CONTEXTO_MAX_CHARS_INTEGRADORES", "6000"))
-MAX_TOKENS_GRUPO = int(os.getenv("MAX_TOKENS_GRUPO", "4500"))
-MAX_TOKENS_INTEGRADORES = int(os.getenv("MAX_TOKENS_INTEGRADORES", "3500"))
-RESUMEN_PREVIO_CHARS = 400       
+CONTEXTO_MAX_CHARS = _entero_env("CONTEXTO_MAX_CHARS", 240000 if _CONTEXTO_GRANDE else 9000)
+CONTEXTO_MAX_CHARS_INTEGRADORES = _entero_env("CONTEXTO_MAX_CHARS_INTEGRADORES", 160000 if _CONTEXTO_GRANDE else 6000)
+MAX_TOKENS_GRUPO = _entero_env("MAX_TOKENS_GRUPO", 24000 if _CONTEXTO_GRANDE else 4500)
+MAX_TOKENS_INTEGRADORES = _entero_env("MAX_TOKENS_INTEGRADORES", 16000 if _CONTEXTO_GRANDE else 3500)
+MAX_TOKENS_CHAT = _entero_env("MAX_TOKENS_CHAT", 3000 if _CONTEXTO_GRANDE else 1500)
+# Si lo relevante no cabe en un solo llamado: hasta N partes con solapamiento, que luego se combinan.
+ANALISIS_MAX_PARTES = _entero_env("ANALISIS_MAX_PARTES", 6 if _CONTEXTO_GRANDE else 1)
+ANALISIS_SOLAPE_FRAGMENTOS = _entero_env("ANALISIS_SOLAPE_FRAGMENTOS", 2)
+RESUMEN_PREVIO_CHARS = 1200 if _CONTEXTO_GRANDE else 400
+# Chat y verificador: una tabla partida en la búsqueda se reemplaza por la tabla completa si mide
+# hasta esto (migracion_v10). Más larga, se dejan solo los trozos encontrados.
+MAX_CHARS_TABLA_COMPLETA = _entero_env("MAX_CHARS_TABLA_COMPLETA", 12000 if _CONTEXTO_GRANDE else 4000)
 
 SCORE_DESDE_SENALES = os.getenv("SCORE_DESDE_SENALES", "1") != "0"
 PENALIZACION_SEVERIDAD = {"crítica": 30, "alta": 15, "media": 6, "baja": 2}
@@ -288,6 +309,82 @@ def guardar_chunks_batch(document_id, items):
                 return  # el lote sí se había guardado: no se repite
 
 
+# Tablas completas y búsqueda por palabras (migracion_v10). Si la migración no está aplicada, la
+# función se apaga 10 minutos y todo sigue como antes (solo búsqueda por significado).
+_V10_APAGADO_HASTA = {"tablas": 0.0, "texto": 0.0}
+
+
+def _v10_activo(que):
+    return time.time() >= _V10_APAGADO_HASTA[que]
+
+
+def _v10_apagar(que, error):
+    if _v10_activo(que):
+        print(f"[V10] {que} no disponible ({str(error)[:160]}); ¿falta correr migracion_v10_tablas_y_busqueda.sql?",
+              flush=True)
+    _V10_APAGADO_HASTA[que] = time.time() + 600
+
+
+def guardar_tablas_documento(document_id, bloques):
+    """Guarda cada tabla del documento completa, con su página. Devuelve cuántas guardó."""
+    filas = []
+    for texto, pagina in bloques:
+        for t in extraccion.tablas_de_texto(texto or ""):
+            filas.append({"document_id": document_id, "page_number": pagina, "orden": len(filas),
+                          "titulo": t["titulo"][:300], "encabezado": t["encabezado"], "filas": t["filas"],
+                          "markdown": t["markdown"]})
+    if not filas or not _v10_activo("tablas"):
+        return 0
+    try:
+        # Si el mismo documento se vuelve a subir, sus tablas anteriores no se duplican.
+        supabase.table("document_tablas").delete().eq("document_id", document_id).execute()
+        for i in range(0, len(filas), 100):
+            supabase.table("document_tablas").insert(filas[i:i + 100]).execute()
+        print(f"[TABLAS] {len(filas)} tablas completas guardadas", flush=True)
+        return len(filas)
+    except Exception as e:  # noqa: BLE001 - sin la tabla, el documento se procesa igual
+        _v10_apagar("tablas", e)
+        return 0
+
+
+def completar_tablas(document_id, chunks, max_chars=None):
+    """Si un fragmento es un trozo de una tabla, lo reemplaza por la tabla completa (con su título y
+    encabezado), una sola vez por tabla. Las tablas más largas que `max_chars` quedan como estaban."""
+    max_chars = max_chars or MAX_CHARS_TABLA_COMPLETA
+    candidatos = [c for c in chunks if extraccion.es_fragmento_de_tabla(c.get("content"))]
+    paginas = sorted({c.get("page_number") for c in candidatos if c.get("page_number") is not None})
+    if not paginas or not _v10_activo("tablas"):
+        return chunks
+    try:
+        resp = (supabase.table("document_tablas").select("id, page_number, titulo, markdown")
+                .eq("document_id", document_id).in_("page_number", paginas).limit(300).execute())
+        tablas = resp.data or []
+    except Exception as e:  # noqa: BLE001
+        _v10_apagar("tablas", e)
+        return chunks
+    if not tablas:
+        return chunks
+    salida, usadas = [], set()
+    for c in chunks:
+        contenido = c.get("content") or ""
+        if not extraccion.es_fragmento_de_tabla(contenido):
+            salida.append(c)
+            continue
+        t = extraccion.tabla_de_fragmento(contenido, [x for x in tablas if x.get("page_number") == c.get("page_number")])
+        if not t:
+            salida.append(c)
+            continue
+        if t["id"] in usadas:
+            continue  # otro trozo de esta tabla ya va completo
+        completa = t.get("markdown") or ""
+        if len(completa) > max_chars or len(completa) <= len(contenido):
+            salida.append(c)
+            continue
+        usadas.add(t["id"])
+        salida.append({**c, "content": completa, "tabla_completa": True})
+    return salida
+
+
 def _obtener_analisis_guardado(document_id, agente_key):
     try:
         resp = (supabase.table("analisis").select("resultado")
@@ -396,8 +493,10 @@ def _quitar_encabezados_repetidos(paginas):
         return paginas
     limpias = []
     for texto, nro in paginas:
+        # Las filas de tablas ("| ... |") y sus títulos nunca se quitan aunque se repitan
+        # (los encabezados de los estados financieros se repiten en muchas páginas).
         lineas = [l for l in texto.splitlines()
-                  if not (12 <= len(l.strip()) <= 120 and len(re.findall(r"\d+", l)) <= 3 and clave(l) in repetidas)]
+                  if l.lstrip().startswith(("|", "Tabla:", "[Hoja")) or not (12 <= len(l.strip()) <= 120 and len(re.findall(r"\d+", l)) <= 3 and clave(l) in repetidas)]
         limpias.append((re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip(), nro))
     return limpias
 
@@ -428,52 +527,36 @@ def _cargar_pdf(ruta):
     salida = []
     for texto, nro in base:
         if nro in por_pagina:
-            texto = texto.rstrip() + "\n\n[Tabla de esta página, columnas separadas con |]\n" + por_pagina[nro]
+            md = extraccion.filas_heuristicas_a_markdown(por_pagina[nro], f"Tabla de la página {nro}")
+            if md:
+                texto = texto.rstrip() + "\n\n" + md
         salida.append((texto, nro))
     return salida
 
 
 def _extraer_texto_archivo(ruta, nombre_archivo):
+    """Documento COMPLETO (todas las páginas y hojas) en orden, con las tablas en Markdown
+    (ver extraccion.py). Devuelve ([(texto, página)], total_páginas)."""
     ext = nombre_archivo.lower().rsplit(".", 1)[-1]
 
     if ext == "pdf":
-        paginas = _quitar_encabezados_repetidos(_cargar_pdf(ruta))
+        # Texto en el modo normal (respeta columnas) y, en las páginas con tablas con líneas,
+        # la versión de pdfplumber con cada tabla en su lugar como Markdown.
+        paginas = extraccion.mejorar_tablas_pdf(ruta, _cargar_pdf(ruta))
+        paginas = _quitar_encabezados_repetidos(paginas)
         return paginas, len(paginas)
-
-    elif ext in ("docx", "doc"):
-        documento = docx.Document(ruta)
-        partes = []
-        for p in documento.paragraphs:
-            if p.text.strip():
-                partes.append(p.text.strip())
-        for tabla in documento.tables:
-            for fila in tabla.rows:
-                celdas = [c.text.strip() for c in fila.cells]
-                if any(celdas):
-                    partes.append(" | ".join(celdas))
-        texto_completo = "\n\n".join(partes)
-        bloques = []
-        for i in range(0, len(texto_completo), 3000):
-            bloque = texto_completo[i:i+3000]
-            pagina = i // 3000 + 1
-            bloques.append((bloque, pagina))
+    if ext == "docx":
+        bloques = extraccion.extraer_docx(ruta)
         return bloques, len(bloques)
-
-    elif ext in ("xlsx", "xls"):
-        wb = openpyxl.load_workbook(ruta, data_only=True)
-        bloques = []
-        for idx, hoja in enumerate(wb.worksheets, start=1):
-            lineas = []
-            for row in hoja.iter_rows(values_only=True):
-                valores = [str(c) if c is not None else "" for c in row]
-                if any(valores):
-                    lineas.append(" | ".join(valores))
-            texto_hoja = f"[Hoja: {hoja.title}]\n" + "\n".join(lineas)
-            bloques.append((texto_hoja, idx))
+    if ext == "xlsx":
+        bloques = extraccion.extraer_xlsx(ruta)
         return bloques, len(bloques)
-
-    else:
-        raise Exception(f"Formato no soportado: {ext}")
+    if ext == "csv":
+        bloques = extraccion.extraer_csv(ruta)
+        return bloques, len(bloques)
+    if ext in ("doc", "xls"):
+        raise extraccion.FormatoNoSoportado(extraccion.mensaje_formato_antiguo(ext))
+    raise extraccion.FormatoNoSoportado("Ese tipo de archivo no se puede analizar. Sube un PDF, Word (.docx), Excel (.xlsx) o CSV.")
 
 
 def _tiene_contenido_sustantivo(texto):
@@ -572,7 +655,7 @@ def seleccionar_chunks_para_agente(document_id, agente_key, max_chunks=CHUNKS_PO
 
 
 def _costo_chunk(c):
-    return min(len(c.get("content") or ""), CHARS_POR_CHUNK) + 16
+    return len(c.get("content") or "") + 16
 
 
 def seleccionar_chunks_para_grupo(document_id, agentes_keys, max_chunks=CHUNKS_POR_GRUPO, max_chars=None):
@@ -654,13 +737,15 @@ REGLAS CRÍTICAS:
      NO INVENTES problemas.
 
 3. PASO 2 — SI HAY INFORMACIÓN RELEVANTE:
-   - resumen_ejecutivo: 3-5 líneas, con las cifras clave de tu área
-   - hallazgos: los hechos relevantes que el documento respalda (normalmente 2 a 5)
+   - resumen_ejecutivo: un párrafo de 5 a 8 líneas con las cifras concretas de tu área
+     (montos, porcentajes, variaciones y períodos) y la página de donde salen
+   - hallazgos: TODOS los hechos relevantes que el documento respalda (normalmente 3 a 8);
+     cada descripción con el dato concreto (cifra, fecha, comparación) y su página
    - senales: SOLO situaciones que el documento respalda y que superan el umbral de tu
      especialidad. Si no hay ninguna, deja la lista vacía. NO rellenes para completar.
    - omisiones: SOLO información que realmente no aparece en los fragmentos entregados.
      Si el dato está en una tabla o nota, no es una omisión. Lista vacía si no hay.
-   - preguntas: 2 a 4, concretas, indicando el dato o hecho que las motiva
+   - preguntas: 3 a 6, concretas, indicando el dato o hecho que las motiva
    - recomendaciones: una por cada señal u omisión relevante (lista vacía si no hay)
    - score: 0-100 (orientativo)
 
@@ -669,6 +754,14 @@ REGLAS CRÍTICAS:
 5. Basa tus hallazgos en CONTENIDO REAL. NO inventes cifras, fechas ni números de
    página. Cuando cites una página, usa solo las que aparecen como [Página N] en los
    fragmentos.
+
+6. Las TABLAS vienen en formato Markdown: la línea "Tabla: ..." es su título, la primera fila
+   son los encabezados y cada fila siguiente es un registro. Úsalas: cita el valor exacto de la
+   fila y la columna correctas (ej.: "EBITDA 2024: MM$ 48.200 vs MM$ 41.900 en 2023, pág. 7")
+   y compara los períodos cuando la tabla los trae. No confundas una columna con otra.
+
+7. Sé COMPLETO y concreto: no resumas en exceso ni generalices. Usa los datos del documento
+   (cifras, tablas, nombres, plazos) en vez de frases generales.
 """)
 
     partes.append(
@@ -710,7 +803,7 @@ REGLAS CRÍTICAS:
 
 def _construir_contexto_analisis(chunks):
     return "\n\n".join(
-        f"[Página {c.get('page_number') or '?'}]\n{(c.get('content') or '')[:CHARS_POR_CHUNK]}"
+        f"[Página {c.get('page_number') or '?'}]\n{(c.get('content') or '')}"
         for c in chunks
     )
 
@@ -756,7 +849,7 @@ def _resumen_extendido(r):
     """Resumen corto + las 3 señales más graves, para que los integradores puedan correlacionar.
     No pasan las señales que el verificador marcó como sin respaldo o contradichas por el documento:
     los integradores (Riesgos y Estrategia) no deben construir correlaciones sobre hechos no respaldados."""
-    partes = [str(r.get("resumen_ejecutivo") or "").strip()[:300]]
+    partes = [str(r.get("resumen_ejecutivo") or "").strip()[:RESUMEN_PREVIO_CHARS]]
     senales = [s for s in (r.get("senales") or []) if isinstance(s, dict) and s.get("titulo")
                and (s.get("verificacion") or {}).get("estado") not in ("no_respaldada", "contradicha")]
     senales.sort(key=lambda s: _ORDEN_SEV[_norm_sev(s.get("severidad"))])
@@ -1094,6 +1187,134 @@ def _resumenes_previos_para_grupo(document_id, idx_grupo, memoria=None):
     return out or None
 
 
+def _partes_con_solape(chunks, presupuesto, solape=2):
+    """Divide los fragmentos (en orden de lectura) en partes que caben en el presupuesto de
+    caracteres. Cada parte repite los últimos `solape` fragmentos de la anterior para no perder
+    el contexto entre una parte y otra."""
+    partes, actual, usado = [], [], 0
+    for c in chunks:
+        costo = _costo_chunk(c)
+        if actual and usado + costo > presupuesto:
+            partes.append(actual)
+            actual = actual[-solape:] if solape > 0 else []
+            usado = sum(_costo_chunk(x) for x in actual)
+        actual.append(c)
+        usado += costo
+    if actual:
+        partes.append(actual)
+    return partes
+
+
+def _ejemplo_json_panel(agentes_keys):
+    return json.dumps({key: {
+        "resumen_ejecutivo": "string",
+        "hallazgos": [{"titulo": "string", "descripcion": "string"}],
+        "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja"}],
+        "omisiones": [{"descripcion": "string"}],
+        "preguntas": [{"pregunta": "string"}],
+        "recomendaciones": [{"descripcion": "string"}],
+        "score": 0,
+    } for key in agentes_keys}, indent=2, ensure_ascii=False)
+
+
+def _prompt_combinar(agentes_keys):
+    return ("Eres el mismo panel de analistas senior. El documento era largo y se analizó POR PARTES: "
+            "recibirás los análisis parciales (JSON) de cada parte, para los mismos agentes. Combínalos "
+            "en UN análisis final por agente:\n"
+            "- Une hallazgos, señales, preguntas y recomendaciones de todas las partes, sin duplicar.\n"
+            "- Conserva TODAS las cifras, comparaciones y páginas citadas; no resumas en exceso.\n"
+            "- Una omisión de una parte NO es omisión si otra parte trae ese dato: elimínala.\n"
+            "- El resumen_ejecutivo integra el documento completo (5 a 8 líneas, con cifras).\n"
+            "- No inventes nada que no esté en los análisis parciales. Texto plano, sin markdown.\n\n"
+            "RESPONDE ÚNICAMENTE CON ESTE JSON (una clave por agente):\n" + _ejemplo_json_panel(agentes_keys))
+
+
+def _clave_item(item):
+    texto = " ".join(str(item.get(k) or "") for k in ("titulo", "pregunta", "descripcion"))
+    return _normalizar_texto(texto)[:90]
+
+
+def _combinar_parciales(parciales, agentes_keys):
+    """Respaldo si la IA no pudo combinar: une las listas sin duplicar y junta los resúmenes."""
+    final = {}
+    for key in agentes_keys:
+        partes = [p.get(key) for p in parciales if isinstance(p, dict) and isinstance(p.get(key), dict)]
+        if not partes:
+            continue
+        resumenes = [str(x.get("resumen_ejecutivo") or "").strip() for x in partes]
+        r = {"resumen_ejecutivo": " ".join(dict.fromkeys(t for t in resumenes if t))}
+        for lista in ("hallazgos", "senales", "omisiones", "preguntas", "recomendaciones"):
+            vistos, items = set(), []
+            for x in partes:
+                for it in (x.get(lista) or []):
+                    if isinstance(it, dict):
+                        k = _clave_item(it)
+                        if k and k not in vistos:
+                            vistos.add(k)
+                            items.append(it)
+            r[lista] = items
+        scores = [x.get("score") for x in partes if isinstance(x.get("score"), (int, float))]
+        r["score"] = min(scores) if scores else 70
+        final[key] = r
+    return final
+
+
+def _analizar_por_partes(partes, prompt_sistema, agentes_keys, max_tokens):
+    """Analiza cada parte del documento y combina los resultados en un análisis final."""
+    parciales, n = [], len(partes)
+    for i, parte in enumerate(partes, 1):
+        paginas = sorted({c.get("page_number") for c in parte if c.get("page_number")})
+        rango = f"páginas {paginas[0]} a {paginas[-1]}" if paginas else "sin número de página"
+        usuario = (f"PARTE {i} DE {n} del documento ({rango}). Analiza lo que aparece en estos fragmentos; "
+                   "las otras partes se analizan por separado y después se combinan, así que no marques como "
+                   "omisión algo que podría estar en otra parte.\n\n"
+                   f"Fragmentos del documento:\n\n{_construir_contexto_analisis(parte)}\n\nDevuelve el JSON del panel.")
+        try:
+            raw = llamar_llm_analisis(prompt_sistema=prompt_sistema, prompt_usuario=usuario,
+                                      temperatura=0.1, max_tokens=max_tokens, json_mode=True)
+            data = parsear_json_respuesta(raw)
+            if isinstance(data, dict):
+                parciales.append(data)
+        except Exception as e:  # noqa: BLE001 - una parte fallida no bota el análisis
+            print(f"[PARTES] La parte {i}/{n} falló: {e}", flush=True)
+    if not parciales:
+        raise Exception("Ninguna parte del documento se pudo analizar")
+    print(f"[PARTES] {len(parciales)}/{n} partes analizadas para {agentes_keys}; combinando", flush=True)
+    if len(parciales) == 1:
+        return json.dumps(parciales[0], ensure_ascii=False)
+    try:
+        return llamar_llm_analisis(prompt_sistema=_prompt_combinar(agentes_keys),
+                                   prompt_usuario=json.dumps(parciales, ensure_ascii=False),
+                                   temperatura=0.1, max_tokens=max_tokens, json_mode=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[PARTES] No se pudieron combinar con IA ({e}); se combinan por código", flush=True)
+        return json.dumps(_combinar_parciales(parciales, agentes_keys), ensure_ascii=False)
+
+
+def _fragmentos_para_verificar(resultados, chunks, maximo=10):
+    """Para revisar las señales altas y críticas, los fragmentos que más se relacionan con ellas
+    (palabras, cifras y páginas citadas), en vez de los primeros del documento."""
+    if len(chunks) <= maximo:
+        return chunks
+    terminos, paginas = set(), set()
+    for r in resultados.values():
+        for sen in (r.get("senales") or []):
+            if not isinstance(sen, dict) or sen.get("severidad") not in ("crítica", "alta"):
+                continue
+            texto = _normalizar_texto(f"{sen.get('titulo', '')} {sen.get('descripcion', '')}")
+            terminos.update(re.findall(r"[a-z0-9][a-z0-9.,%]{3,}", texto))
+            paginas.update(int(m) for m in re.findall(r"pag(?:ina)?\.? ?(\d+)", texto))
+    if not terminos:
+        return chunks[:maximo]
+    puntaje = []
+    for i, c in enumerate(chunks):
+        t = _normalizar_texto(c.get("content") or "")
+        p = sum(1 for x in terminos if x in t) + (3 if c.get("page_number") in paginas else 0)
+        puntaje.append((-p, i))
+    elegidos = sorted(i for _, i in sorted(puntaje)[:maximo])
+    return [chunks[i] for i in elegidos]
+
+
 def _dividir_y_analizar(document_id, agentes_keys, resumenes_previos, grupo):
     """Si la respuesta del panel no se puede leer, se reintenta en dos mitades."""
     mitad = max(1, len(agentes_keys) // 2)
@@ -1113,17 +1334,30 @@ def _analizar_grupo(document_id, agentes_keys, resumenes_previos=None, grupo=Non
     if not REINTENTAR_ANALISIS:
         _reintento = True
     try:
-        chunks = seleccionar_chunks_para_grupo(document_id, agentes_keys, max_chars=grupo.get("contexto_chars"))
+        # Todo lo relevante para estos agentes (hasta ANALISIS_MAX_PARTES llamados de contexto).
+        presupuesto = int(grupo.get("contexto_chars") or CONTEXTO_MAX_CHARS)
+        chunks = seleccionar_chunks_para_grupo(document_id, agentes_keys,
+                                               max_chars=presupuesto * max(1, ANALISIS_MAX_PARTES))
         if not chunks:
             return {}, "Sin fragmentos"
-        contexto = _construir_contexto_analisis(chunks)
+        if ANALISIS_MAX_PARTES > 1:
+            partes = _partes_con_solape(chunks, presupuesto, ANALISIS_SOLAPE_FRAGMENTOS)
+        else:
+            partes = [chunks]
         prompt_sistema = _construir_prompt_grupo(
             agentes_keys, resumenes_previos, integrador=bool(grupo.get("resumen_extendido")))
-        prompt_usuario = f"Fragmentos del documento:\n\n{contexto}\n\nDevuelve el JSON del panel."
-        respuesta_raw = llamar_llm_analisis(
-            prompt_sistema=prompt_sistema, prompt_usuario=prompt_usuario,
-            temperatura=0.1, max_tokens=grupo.get("max_tokens", MAX_TOKENS_GRUPO), json_mode=True,
-        )
+        max_tokens = grupo.get("max_tokens", MAX_TOKENS_GRUPO)
+        if len(partes) == 1:
+            contexto = _construir_contexto_analisis(chunks)
+            prompt_usuario = f"Fragmentos del documento:\n\n{contexto}\n\nDevuelve el JSON del panel."
+            respuesta_raw = llamar_llm_analisis(
+                prompt_sistema=prompt_sistema, prompt_usuario=prompt_usuario,
+                temperatura=0.1, max_tokens=max_tokens, json_mode=True,
+            )
+        else:
+            # El documento no cabe en un llamado: se analiza por partes y se combina (no se corta).
+            print(f"[GRUPO] {agentes_keys}: {len(chunks)} fragmentos en {len(partes)} partes", flush=True)
+            respuesta_raw = _analizar_por_partes(partes, prompt_sistema, agentes_keys, max_tokens)
     except Exception as e:
         print(f"[GRUPO] Error: {e}", flush=True)
         return {}, str(e)
@@ -1149,7 +1383,7 @@ def _analizar_grupo(document_id, agentes_keys, resumenes_previos=None, grupo=Non
             continue
         resultados[key] = _normalizar_resultado_analisis(r)
     if resultados:
-        _verificar_senales_grupo(resultados, chunks)
+        _verificar_senales_grupo(resultados, chunks, document_id)
     for key, r in resultados.items():
         _guardar_analisis(document_id, key, r)
 
@@ -1173,13 +1407,19 @@ def _recalcular_score(r):
     return r
 
 
-def _verificar_senales_grupo(resultados, chunks):
+def _fragmentos_verificador(document_id, resultados, chunks):
+    elegidos = _fragmentos_para_verificar(resultados, chunks)
+    return completar_tablas(document_id, elegidos) if document_id else elegidos
+
+
+def _verificar_senales_grupo(resultados, chunks, document_id=None):
     """Frente B en el análisis: solo las señales de severidad alta o crítica pasan por el verificador
     (una llamada por ola, con otro modelo). Una señal contradicha por el documento baja a 'baja'."""
     if not verificador.VERIFICAR_ANALISIS:
         return None
     try:
-        resumen = verificador.verificar_senales(resultados, chunks)
+        resumen = verificador.verificar_senales(resultados, chunks,
+                                                fragmentos_ia=_fragmentos_verificador(document_id, resultados, chunks))
     except Exception as e:
         print(f"[VERIFICADOR] No se pudieron verificar las señales: {e}", flush=True)
         return None
@@ -1320,13 +1560,15 @@ def _procesar_documento_bg(document_id, ruta_temporal, nombre_archivo):
         bloques, total_paginas = _extraer_texto_archivo(ruta_temporal, nombre_archivo)
         guardar_documento(document_id, nombre_archivo, total_paginas)
         progreso_documentos[document_id]["estado"] = "Generando chunks"
-        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+        # Fragmentos que respetan las tablas (no se parten sin repetir título y encabezado).
         items = []
         for texto, pagina in bloques:
             if not texto.strip(): continue
-            for sub in splitter.split_text(texto):
+            for sub in extraccion.dividir_en_fragmentos(texto):
                 if sub.strip():
                     items.append({"content": sub.strip(), "page_number": pagina})
+        # Cada tabla también se guarda completa, para que el chat y el verificador no la vean en trozos.
+        guardar_tablas_documento(document_id, bloques)
         total_items = len(items)
         estimado_embed = int(total_items * SEGUNDOS_POR_CHUNK_EMBEDDING) + 5
         estimado_analisis = len(GRUPOS_ANALISIS) * (SEGUNDOS_POR_GRUPO + PAUSA_ENTRE_GRUPOS)
@@ -1388,6 +1630,8 @@ def _procesar_documento_bg(document_id, ruta_temporal, nombre_archivo):
         traceback.print_exc()
         actualizar_estado(document_id, "Error")
         progreso_documentos[document_id]["estado"] = "Error"
+        if isinstance(e, extraccion.FormatoNoSoportado):
+            progreso_documentos[document_id]["motivo"] = str(e)
     finally:
         if os.path.exists(ruta_temporal):
             try: os.remove(ruta_temporal)
@@ -1650,13 +1894,52 @@ async def subir_informe(document_id: str = Form(...), archivo: UploadFile = File
             os.remove(ruta_temporal)
         return {"ok": False, "error": str(e)}
 
+def _buscar_chunks_texto(document_id, pregunta, limite):
+    """Búsqueda por palabras exactas (cifras, años, siglas, nombres). [] si falta la migración v10."""
+    if not _v10_activo("texto") or not (pregunta or "").strip():
+        return []
+    try:
+        rpc = supabase.rpc("buscar_chunks_texto", {
+            "p_document_id": document_id, "p_consulta": pregunta[:500], "p_limite": limite,
+        }).execute()
+        return rpc.data or []
+    except Exception as e:  # noqa: BLE001
+        _v10_apagar("texto", e)
+        return []
+
+
+def combinar_busquedas(por_significado, por_texto, limite, k=60):
+    """Une las dos búsquedas con "reciprocal rank fusion": cada fragmento suma 1/(k + posición) en
+    cada lista donde aparece. Lo que ambas encuentran sube; lo que solo una encuentra también entra."""
+    puntaje, filas = {}, {}
+    for lista in (por_significado or [], por_texto or []):
+        for pos, c in enumerate(lista):
+            clave = c.get("id") or (c.get("page_number"), (c.get("content") or "")[:200])
+            puntaje[clave] = puntaje.get(clave, 0.0) + 1.0 / (k + pos + 1)
+            if clave not in filas:
+                filas[clave] = dict(c)
+    salida = []
+    for clave in sorted(puntaje, key=lambda x: -puntaje[x])[:limite]:
+        fila = filas[clave]
+        fila.pop("rango", None)
+        if fila.get("similarity") is None:
+            fila["similarity"] = 0.0
+        salida.append(fila)
+    return salida
+
+
 def buscar_chunks(document_id, pregunta, match_threshold=0.05, match_count=8):
+    """Fragmentos para responder: búsqueda por significado + búsqueda por palabras exactas."""
     emb = generar_embedding_pregunta(pregunta)
     rpc = supabase.rpc("match_document_chunks", {
         "query_embedding": emb, "match_threshold": match_threshold,
         "match_count": match_count, "p_document_id": document_id,
     }).execute()
-    return rpc.data or []
+    por_significado = rpc.data or []
+    por_texto = _buscar_chunks_texto(document_id, pregunta, match_count)
+    if not por_texto:
+        return por_significado
+    return combinar_busquedas(por_significado, por_texto, match_count)
 
 
 def _construir_contexto_analisis_para_chat(analisis, agente_foco=None):
@@ -1901,6 +2184,7 @@ def _preparar_chat(pregunta, document_id, agente, historial, extra=None):
     hist = _parsear_historial(historial)
     chunks = _agregar_inicio_documento(
         document_id, ampliar_chunks(document_id, buscar_chunks(document_id, _pregunta_para_busqueda(pregunta, hist)), pregunta), pregunta)
+    chunks = completar_tablas(document_id, chunks)
     analisis = _obtener_todos_los_analisis(document_id)
     agente_foco = agente if agente in analisis else None
     prompts = None
@@ -1924,7 +2208,7 @@ def _responder_para_prueba(pregunta, agente, document_id, extra):
 def _responder_chat(prompts):
     prompt_sistema, prompt_usuario = prompts
     return _quitar_pedido_de_pagina(llamar_llm_chat(prompt_sistema=prompt_sistema, prompt_usuario=prompt_usuario,
-                                                    temperatura=0.2, max_tokens=1000))
+                                                    temperatura=0.2, max_tokens=MAX_TOKENS_CHAT))
 
 
 def _verificar_chat(pregunta, respuesta, chunks, modo="1"):
@@ -2012,7 +2296,7 @@ def verificar_texto(document_id: str = Form(...), pregunta: str = Form(""), resp
     Recupera los fragmentos con la misma búsqueda del chat."""
     try:
         base = pregunta or respuesta[:300]
-        chunks = ampliar_chunks(document_id, buscar_chunks(document_id, base), base)
+        chunks = completar_tablas(document_id, ampliar_chunks(document_id, buscar_chunks(document_id, base), base))
         v = verificador.verificar_respuesta(pregunta, respuesta, chunks, corregir=corregir == "1",
                                             mismo_modelo_que=_ia_mod.LLM_PRIMARY)
         return {"ok": True, "verificacion": v}
@@ -2047,7 +2331,7 @@ def verificar_analisis_iniciar(document_id: str):
                 if claves:
                     chunks = seleccionar_chunks_para_grupo(document_id, claves, max_chars=g.get("contexto_chars"))
                     res = {k: guardados[k] for k in claves}
-                    resumen = _verificar_senales_grupo(res, chunks) or {}
+                    resumen = _verificar_senales_grupo(res, chunks, document_id) or {}
                     if resumen.get("error"):
                         job["errores"].append(f"{g['nombre']}: {resumen['error']}")
                     for k, r in res.items():
@@ -2200,11 +2484,11 @@ def _sugerir_respuestas(document_id, items):
         bloques, frags_por_id = [], {}
         for it in lote:
             try:
-                ch = ampliar_chunks(document_id, buscar_chunks(document_id, it["pregunta"], match_count=4), it["pregunta"], max_total=5)
+                ch = completar_tablas(document_id, ampliar_chunks(document_id, buscar_chunks(document_id, it["pregunta"], match_count=4), it["pregunta"], max_total=5))
             except Exception:
                 ch = []
             frags_por_id[it["id"]] = ch
-            contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] {(c.get('content') or '')[:900]}" for c in ch)
+            contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] {(c.get('content') or '')[:MAX_CHARS_TABLA_COMPLETA if c.get('tabla_completa') else 3200]}" for c in ch)
             bloques.append(f"### PREGUNTA {it['id']} ({_nombre_corto_agente(it['agente'])})\n{it['pregunta']}\n"
                            f"FRAGMENTOS:\n{contexto or '(sin fragmentos)'}")
         sistema = (

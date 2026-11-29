@@ -7,7 +7,7 @@ directa/
 ├── backend/                  MVP FastAPI (main.py v2.9 + dashboard, memoria, indicadores, guía)
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── .env.example          copia a .env y pon tus llaves (Supabase, NVIDIA, Groq)
+│   ├── .env.example          copia a .env y pon tus llaves (Supabase, Gemini, NVIDIA, Groq)
 │   ├── base_de_datos.sql     todas las tablas y la función de búsqueda para Supabase (instalación desde cero)
 │   ├── verificador.py        revisa cada respuesta en 3 capas (código, otro modelo, corrección)
 │   ├── aprendizaje.py        valoraciones 👍/👎 y lecciones por agente (con aprobación y prueba)
@@ -64,7 +64,7 @@ Hecha en Flutter con las mismas pantallas del `index.html` del MVP:
 | Más → Indicadores | KPI/KRI sugeridos y propios, soluciones con IA, PDF, copia | `/api/indicadores/…` |
 | Más → Aprendizaje de los agentes | Resumen de valoraciones y lecciones: aprobar, rechazar, editar, probar, revertir | `/api/valoraciones/resumen`, `/api/lecciones…` |
 | Asistente (botón flotante) | Pestañas "Preguntar al documento" y "Ayuda de la app", con sugerencias según la pantalla | `/api/consultar/`, `/api/guia/preguntar` |
-| Más → Servidor | Dirección del backend, estado del servidor (llaves, verificador, tablas), tema y letra | `/api/estado` |
+| Más → Ajustes | Cuenta (nombre, contraseña, cerrar sesión), tema y tamaño de letra | Supabase Auth |
 
 Lo que en el MVP se guardaba en el navegador (chat, ítems del informe, plan de acción, notas de la memoria, indicadores propios) aquí se guarda en el teléfono.
 
@@ -74,9 +74,9 @@ cd app
 flutter pub get
 flutter run
 ```
-Luego, en **Más → Servidor y apariencia**, escribe la dirección del backend:
-- emulador Android con Docker en el mismo computador: `http://10.0.2.2:8000`
-- teléfono real en la misma WiFi: `http://IP-de-tu-computador:8000`
+La dirección del backend se elige al compilar con `--dart-define=API_BASE_URL=…` (la app no la muestra):
+- emulador Android con Docker en el mismo computador: `flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000`
+- teléfono real en la misma WiFi: `flutter run --dart-define=API_BASE_URL=http://IP-de-tu-computador:8000`
 
 **Compilar el instalador de Android (APK)**:
 ```bash
@@ -98,7 +98,7 @@ El APK queda firmado con la llave de pruebas de Flutter: sirve para instalarlo y
 
 Si esas tablas no existen, la app funciona igual, pero valoraciones, lecciones y perfil de tono se guardan en
 `backend/datos_locales/` (un archivo del servidor). En Render ese archivo se borra en cada reinicio o despliegue.
-**Más → Servidor y apariencia** muestra dónde se está guardando.
+`GET /api/estado` (solo para el equipo técnico) muestra dónde se está guardando.
 
 ### 3.1b Seguridad de sesión y datos (migración v8)
 - **Sesión obligatoria:** todas las rutas `/api/*` exigen el token de Supabase (`Authorization: Bearer`). Sin él responden 401. Solo `/` (el ping de la app) queda abierta.
@@ -111,15 +111,35 @@ Si esas tablas no existen, la app funciona igual, pero valoraciones, lecciones y
 2. Despliega el backend nuevo.
 3. Recién entonces pega `backend/migracion_v8_seguridad.sql` en el SQL Editor de Supabase y revisa los 3 resultados finales (0 políticas abiertas; todas las cuentas y documentos con empresa).
 4. Después pega `backend/migracion_v9_perfiles.sql`: crea la tabla `perfiles` con el RUT único, hace que una cuenta sin confirmar (de más de 24 horas) ya no bloquee el RUT y elimina la tabla `usuarios`, que no se usaba.
+5. Por último pega `backend/migracion_v10_tablas_y_busqueda.sql`: guarda cada tabla completa y agrega la búsqueda por palabras exactas. Si no se corre, el backend funciona igual que antes (solo búsqueda por significado).
 
-**En la app:** el PIN se guarda en el almacén cifrado del celular (`flutter_secure_storage`; si había uno guardado por la versión anterior, se pasa solo), el respaldo automático de Android está desactivado y, tras 5 PIN errados, primero se cierra la sesión y recién después se borra el PIN. La insignia del perfil dice "RUT válido": solo comprueba el dígito verificador, no que el RUT sea de esa persona.
+**En la app:** se entra solo con correo y contraseña (no hay PIN ni huella), el respaldo automático de Android está desactivado y la app nunca muestra datos técnicos: los errores se ven como mensajes simples ("No pudimos conectar. Intenta nuevamente en unos segundos.") y el detalle queda en los registros del backend. La insignia del perfil dice "RUT válido": solo comprueba el dígito verificador, no que el RUT sea de esa persona.
 
-Pruebas del backend (sin llaves): `cd backend && python -m unittest test_seguridad -v`.
+Pruebas del backend (sin llaves): `cd backend && python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda -v`.
+
+### 3.1b Proveedor de IA y análisis completo
+Los 14 agentes, el chat y el verificador pasan por `ia_config.py`. **Gemini es el proveedor principal** si existe `GEMINI_API_KEY`; si no, se usa Groq.
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `AI_PROVIDER` | `gemini` | `gemini` o `groq` |
+| `GEMINI_API_KEY` | — | Llave de Google AI Studio (solo en `backend/.env` o en Render, nunca en el código) |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Modelo de Gemini |
+| `GEMINI_THINKING_LEVEL` | `medium` | Razonamiento: `low`, `medium` o `high` |
+| `GEMINI_RESERVA_RAZONAMIENTO` | `8192` | Tokens extra para el razonamiento, para que no se coma la respuesta |
+| `NVIDIA_API_KEY` | — | Obligatoria: embeddings de los documentos |
+| `GROQ_API_KEY_1` | — | Respaldo y verificador cuando Gemini redacta |
+
+**Análisis sin cortes:** el documento se lee completo (PDF con tablas detectadas por `pdfplumber`, Word en orden con sus tablas, Excel por hojas con encabezados y CSV). Cada tabla se guarda en Markdown con su título y nunca se mezcla con el texto. Si lo relevante no cabe en un llamado, se analiza por partes con solape y se combina. Los límites (`CONTEXTO_MAX_CHARS`, `MAX_TOKENS_GRUPO`, `ANALISIS_MAX_PARTES`, `MAX_TOKENS_CHAT`) se ajustan solos según el proveedor y se pueden cambiar por variable. Si una respuesta se corta por límite, el registro muestra `finish=length` o `MAX_TOKENS`. Los documentos subidos antes de este cambio hay que volver a subirlos.
+
+**Respuestas más precisas (migración v10):**
+- **Búsqueda mixta:** el chat, el verificador y Preparar mi reunión combinan la búsqueda por significado con una búsqueda por palabras exactas (cifras, años, siglas, nombres; sin importar tildes). Funciona también con los documentos ya subidos.
+- **Tablas completas:** al subir un documento, cada tabla se guarda entera en `document_tablas`. Si la búsqueda encuentra un trozo de una tabla, la IA recibe la tabla completa con su título y encabezado (hasta `MAX_CHARS_TABLA_COMPLETA`: 12.000 caracteres con Gemini, 4.000 con Groq). El verificador le da hasta `VERIFICADOR_MAX_CHARS_TABLA` (6.000) sin pasar su total de siempre. Para los documentos ya subidos hay que volver a subirlos.
 
 ### 3.2 Verificación de respuestas
 Cada respuesta del chat y cada señal alta o crítica del análisis pasa por tres capas:
 1. **Código** (sin IA): cada cifra, porcentaje, variación, página, cita y plazo se busca en el documento.
-2. **Verificador**: otro modelo (si Groq redactó, revisa NVIDIA, y al revés) revisa afirmación por afirmación: cifras, evidencia y período.
+2. **Verificador**: otro modelo (si Gemini redactó, revisa Groq; si Groq redactó, revisa NVIDIA) revisa afirmación por afirmación: cifras, evidencia y período.
 3. **Corrección**: si algo no está respaldado, el redactor corrige una vez y se guarda el texto original.
 
 El resultado es un sello: **Verificada**, **Con reservas** o **No verificable**. Las señales contradichas bajan a severidad baja (se conserva la original) y no entran a los resúmenes.
@@ -128,7 +148,7 @@ El resultado es un sello: **Verificada**, **Con reservas** o **No verificable**.
 |---|---|---|
 | `VERIFICAR_CHAT` | `1` | `0` desactiva la verificación del chat |
 | `VERIFICAR_ANALISIS` | `1` | `0` desactiva la revisión de señales del análisis |
-| `VERIFICADOR_PROVEEDOR` | `auto` | `auto` usa el proveedor distinto al que redactó; o `groq` / `nvidia` |
+| `VERIFICADOR_PROVEEDOR` | `auto` | `auto` usa el proveedor distinto al que redactó; o `gemini` / `groq` / `nvidia` |
 | `VERIFICADOR_SUBAGENTES` | `unificado` | `separado` revisa cifras, evidencia y período en tres llamadas (más preciso, más lento) |
 
 Si el otro proveedor no está disponible (sin llave o sin respuesta), revisa el mismo modelo que redactó y el detalle del sello lo avisa.
@@ -157,7 +177,7 @@ La app instalada en un teléfono no puede usar `localhost`: necesita el backend 
 1. Sube esta carpeta a GitHub (sin `backend/.env`).
 2. render.com → **New → Blueprint** → elige el repositorio. Usa el `render.yaml` incluido.
 3. Queda en una dirección como `https://directa-backend.onrender.com`.
-4. En la app: **Más → Servidor y apariencia** → pega esa dirección.
+4. Compila la app con esa dirección: `flutter build apk --release --dart-define=API_BASE_URL=https://directa-backend.onrender.com` (Codemagic ya lo hace con `codemagic.yaml`).
 
 Plan gratuito: 750 horas al mes; el servicio se "duerme" tras 15 minutos sin uso y tarda cerca de 1 minuto en despertar (abre la dirección un rato antes de presentar). Completa las llaves en Render → tu servicio → **Environment** (las mismas de `backend/.env.example`).
 

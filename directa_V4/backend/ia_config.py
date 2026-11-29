@@ -45,13 +45,28 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+# Modelo vigente de Google AI Studio (ver https://ai.google.dev/gemini-api/docs/models). Configurable.
+GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.8-flash").strip()
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+# Los modelos Gemini "piensan" antes de responder y ese razonamiento se descuenta del mismo límite de
+# tokens de salida (maxOutputTokens). Si no se reserva espacio, la respuesta sale cortada o vacía.
+#   GEMINI_THINKING_LEVEL: low | medium | high (vacío = el del modelo). medium es el de gemini-3.8-flash.
+#   GEMINI_RESERVA_RAZONAMIENTO: tokens extra que se suman al límite pedido para el razonamiento.
+GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "medium").strip().lower()
+GEMINI_RESERVA_RAZONAMIENTO = int(os.getenv("GEMINI_RESERVA_RAZONAMIENTO") or "8192")
+GEMINI_MAX_SALIDA = 65536  # máximo de salida por llamada de gemini-3.8-flash
 
-LLM_PRIMARY = os.getenv("LLM_PRIMARY", "groq").lower().strip()
+# Proveedor principal de IA: AI_PROVIDER=gemini | groq | nvidia (LLM_PRIMARY se acepta por compatibilidad).
+# Si no se indica, Gemini es el principal cuando hay GEMINI_API_KEY; si no, Groq.
+LLM_PRIMARY = (os.getenv("AI_PROVIDER") or os.getenv("LLM_PRIMARY") or ("gemini" if GEMINI_API_KEY else "groq")).lower().strip()
 if LLM_PRIMARY not in ("groq", "nvidia", "gemini"):
-    print(f"[IA] LLM_PRIMARY='{LLM_PRIMARY}' no es válido (groq|nvidia|gemini). Se usará 'groq'.", flush=True)
+    print(f"[IA] AI_PROVIDER='{LLM_PRIMARY}' no es válido (gemini|groq|nvidia). Se usará 'gemini' o 'groq'.", flush=True)
+    LLM_PRIMARY = "gemini" if GEMINI_API_KEY else "groq"
+if LLM_PRIMARY == "gemini" and not GEMINI_API_KEY:
+    print("[IA] AI_PROVIDER=gemini pero falta GEMINI_API_KEY. Se usará Groq.", flush=True)
     LLM_PRIMARY = "groq"
+AI_PROVIDER = LLM_PRIMARY
+print(f"[IA] Proveedor principal: {LLM_PRIMARY}" + (f" ({GEMINI_MODEL})" if LLM_PRIMARY == "gemini" else ""), flush=True)
 
 
 TAMANO_LOTE_EMBEDDING = 50
@@ -168,6 +183,8 @@ def _log_tokens(provider: str, key_index, r_json):
     except (AttributeError, IndexError, TypeError):
         finish = "?"
     print(f"[{provider}] key#{key_index} tokens in={prompt_t} out={completion_t} total={total} finish={finish}", flush=True)
+    if finish == "length":
+        print(f"[{provider}] AVISO: la respuesta se cortó por el límite de tokens de salida (finish=length).", flush=True)
 
 
 def _leer_respuesta(r_json):
@@ -413,12 +430,17 @@ def _llamar_nvidia(prompt_sistema, prompt_usuario, temperatura, max_tokens, json
 
 
 def _llamar_gemini(prompt_sistema, prompt_usuario, temperatura, max_tokens, json_mode):
-    """Respaldo: Gemini por REST. Solo se usa si falla Groq y NVIDIA (o si LLM_PRIMARY=gemini)."""
+    """Gemini por REST (generateContent). Es el proveedor principal cuando AI_PROVIDER=gemini."""
     if not GEMINI_API_KEY:
         raise Exception("GEMINI_API_KEY no está configurada")
     inicio = time.time()
     url = f"{GEMINI_BASE_URL}/models/{GEMINI_MODEL}:generateContent"
-    cfg = {"temperature": temperatura, "maxOutputTokens": max_tokens}
+    # El razonamiento interno se descuenta de maxOutputTokens: se le suma una reserva para que la
+    # respuesta visible tenga el largo pedido y no salga cortada.
+    limite = min(GEMINI_MAX_SALIDA, int(max_tokens) + max(0, GEMINI_RESERVA_RAZONAMIENTO))
+    cfg = {"temperature": temperatura, "maxOutputTokens": limite}
+    if GEMINI_THINKING_LEVEL:
+        cfg["thinkingConfig"] = {"thinkingLevel": GEMINI_THINKING_LEVEL}
     if json_mode:
         cfg["responseMimeType"] = "application/json"
     body = {
@@ -427,18 +449,33 @@ def _llamar_gemini(prompt_sistema, prompt_usuario, temperatura, max_tokens, json
         "generationConfig": cfg,
     }
     headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+    espera_max = max(CHAT_TIMEOUT, 300)  # los documentos largos tardan más en responderse
     ultimo_error = None
     for intento in range(1, 4):
         _revisar_plazo(inicio, "Gemini")
         try:
-            r = _session.post(url, headers=headers, json=body, timeout=CHAT_TIMEOUT)
+            r = _session.post(url, headers=headers, json=body, timeout=espera_max)
+            # Si el modelo no acepta el nivel de razonamiento, se reintenta una vez sin él.
+            if r.status_code == 400 and "thinkingConfig" in cfg and "think" in r.text.lower():
+                print("[GEMINI] El modelo no acepta thinkingConfig. Reintentando sin él.", flush=True)
+                cfg.pop("thinkingConfig", None)
+                r = _session.post(url, headers=headers, json=body, timeout=espera_max)
             if r.status_code == 200:
                 data = r.json()
-                partes = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
-                texto = "".join(p.get("text", "") for p in partes).strip()
+                cand = (data.get("candidates") or [{}])[0]
+                partes = ((cand.get("content") or {}).get("parts")) or []
+                texto = "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
+                uso = data.get("usageMetadata") or {}
+                fin = cand.get("finishReason", "?")
+                print(f"[GEMINI] {GEMINI_MODEL} tokens in={uso.get('promptTokenCount', '?')} "
+                      f"out={uso.get('candidatesTokenCount', '?')} razonamiento={uso.get('thoughtsTokenCount', 0)} "
+                      f"limite={limite} finish={fin}", flush=True)
+                if fin == "MAX_TOKENS":
+                    print("[GEMINI] AVISO: la respuesta se cortó por el límite de tokens de salida (MAX_TOKENS). "
+                          "Sube GEMINI_RESERVA_RAZONAMIENTO o baja GEMINI_THINKING_LEVEL.", flush=True)
                 if texto:
                     return texto
-                ultimo_error = "Gemini devolvió una respuesta vacía"
+                ultimo_error = f"Gemini devolvió una respuesta vacía (finish={fin})"
             elif r.status_code in (429, 500, 502, 503, 504):
                 ultimo_error = f"HTTP {r.status_code}"
                 time.sleep(_espera_retry_after(r, 2.0 * intento))
@@ -517,18 +554,23 @@ VERIFICADOR_PROVEEDOR = os.getenv("VERIFICADOR_PROVEEDOR", "auto").lower().strip
 
 
 def proveedor_verificador() -> str:
-    if VERIFICADOR_PROVEEDOR in ("groq", "nvidia"):
+    if VERIFICADOR_PROVEEDOR in ("groq", "nvidia", "gemini"):
         return VERIFICADOR_PROVEEDOR
-    return "nvidia" if LLM_PRIMARY == "groq" else "groq"
+    # Un proveedor DISTINTO del que redactó: si escribe Gemini, revisa Groq (o NVIDIA si no hay Groq).
+    if LLM_PRIMARY == "groq":
+        return "nvidia"
+    return "groq" if GROQ_API_KEYS else "nvidia"
 
 
 def llamar_llm_verificador(prompt_sistema, prompt_usuario, temperatura=0.0, max_tokens=1800, json_mode=True):
     """Devuelve (texto, proveedor_usado)."""
     preferido = proveedor_verificador()
-    funciones = {"groq": _llamar_groq, "nvidia": _llamar_nvidia}
-    orden = [preferido] + [p for p in ("groq", "nvidia") if p != preferido]
+    funciones = {"groq": _llamar_groq, "nvidia": _llamar_nvidia, "gemini": _llamar_gemini}
+    orden = [preferido] + [p for p in ("groq", "nvidia", "gemini") if p != preferido]
     if not GROQ_API_KEYS:
         orden = [p for p in orden if p != "groq"]
+    if not GEMINI_API_KEY:
+        orden = [p for p in orden if p != "gemini"]
     errores = []
     for nombre in orden:
         try:
@@ -662,6 +704,8 @@ def estado_keys() -> dict:
         "modelo_gemini": GEMINI_MODEL,
         "modelo_embedding": EMBEDDING_MODEL,
         "llm_primary": LLM_PRIMARY,
+        "ai_provider": AI_PROVIDER,
+        "gemini_thinking_level": GEMINI_THINKING_LEVEL or None,
         "groq_reasoning_effort": GROQ_REASONING_EFFORT or None,
         "llm_deadline_seg": LLM_DEADLINE_SEG,
         "verificador": proveedor_verificador(),

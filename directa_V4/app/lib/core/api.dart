@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'mensajes.dart';
+
 /// Error legible para mostrar en pantalla.
 class ApiError implements Exception {
   ApiError(this.message);
@@ -28,16 +30,22 @@ class Api {
     return {...?extra, if (t != null && t.isNotEmpty) 'Authorization': 'Bearer $t'};
   }
 
+  /// Si el servidor devuelve `{"ok": false, "error": "texto técnico"}`, el texto se cambia por uno simple.
+  static dynamic _limpiarError(dynamic j) {
+    if (j is Map && j['error'] is String) j['error'] = mensajeAmigable(j['error']);
+    return j;
+  }
+
   static const _sesionVencida = 'Tu sesión venció o no es válida. Cierra sesión y vuelve a entrar.';
 
   static String _mensajeHttp(http.Response r) {
     if (r.statusCode == 401) return _sesionVencida;
-    String msg = 'El servidor respondió ${r.statusCode}';
+    // El detalle técnico (código HTTP, excepción) queda en los registros del backend, no en pantalla.
     try {
       final j = jsonDecode(utf8.decode(r.bodyBytes));
-      if (j is Map && j['error'] != null) msg = j['error'].toString();
+      if (j is Map && j['error'] != null) return mensajeAmigable(j['error']);
     } catch (_) {}
-    return msg;
+    return r.statusCode == 404 ? 'No encontramos lo que buscabas.' : mensajeGenerico;
   }
   static const _timeout = Duration(seconds: 8);
 
@@ -48,7 +56,7 @@ class Api {
 
   dynamic _decode(http.Response r) {
     if (r.statusCode < 200 || r.statusCode >= 300) throw ApiError(_mensajeHttp(r));
-    return jsonDecode(utf8.decode(r.bodyBytes));
+    return _limpiarError(jsonDecode(utf8.decode(r.bodyBytes)));
   }
 
   Future<dynamic> getJson(String path, {Map<String, String>? query, Duration? timeout}) async {
@@ -58,9 +66,9 @@ class Api {
     } on ApiError {
       rethrow;
     } on TimeoutException {
-      throw ApiError('El servidor no respondió a tiempo.');
+      throw ApiError('La respuesta está tardando más de lo normal. Intenta nuevamente en unos segundos.');
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
   }
 
@@ -74,7 +82,7 @@ class Api {
     } on ApiError {
       rethrow;
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
   }
 
@@ -87,7 +95,7 @@ class Api {
     } on ApiError {
       rethrow;
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
   }
 
@@ -97,7 +105,7 @@ class Api {
     } on ApiError {
       rethrow;
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
   }
 
@@ -113,7 +121,7 @@ class Api {
     } on ApiError {
       rethrow;
     } catch (e) {
-      throw ApiError('No se pudo subir el archivo al servidor ($baseUrl).');
+      throw ApiError('No pudimos subir el archivo. Intenta nuevamente en unos segundos.');
     }
   }
 
@@ -132,7 +140,7 @@ class Api {
             .timeout(const Duration(minutes: 3));
       }
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
     if (r.statusCode != 200) throw ApiError(_mensajeHttp(r));
     return r.bodyBytes;
@@ -144,7 +152,7 @@ class Api {
     try {
       r = await _client.get(_u(path), headers: await _h()).timeout(const Duration(minutes: 3));
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
     if (r.statusCode != 200) throw ApiError(_mensajeHttp(r));
     return r.bodyBytes;
@@ -159,7 +167,7 @@ class Api {
     } on ApiError {
       rethrow;
     } catch (e) {
-      throw ApiError('No se pudo conectar con el servidor ($baseUrl).');
+      throw ApiError(mensajeSinConexion);
     }
   }
 
@@ -171,7 +179,7 @@ class Api {
       ..headers.addAll(await _h());
     final resp = await _client.send(req).timeout(const Duration(minutes: 4));
     if (resp.statusCode == 401) throw ApiError(_sesionVencida);
-    if (resp.statusCode != 200) throw ApiError('El servidor respondió ${resp.statusCode}');
+    if (resp.statusCode != 200) throw ApiError(mensajeGenerico);
     var buffer = '';
     await for (final parte in resp.stream.transform(utf8.decoder)) {
       buffer += parte;
@@ -192,7 +200,7 @@ class Api {
     final p = t.substring(5).trim();
     if (p.isEmpty || p == '[DONE]') return null;
     try {
-      final j = jsonDecode(p);
+      final j = _limpiarError(jsonDecode(p));
       return j is Map<String, dynamic> ? j : null;
     } catch (_) {
       return null;

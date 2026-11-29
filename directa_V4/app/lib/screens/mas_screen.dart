@@ -42,7 +42,7 @@ class MasScreen extends StatelessWidget {
       item('competencia', Icons.compare_arrows, 'Comparar con competencia', 'Mira en qué se parece y en qué se diferencia tu memoria de la de otra empresa.'),
       const SecTitle('Ayuda y configuración'),
       item('guia', Icons.support_agent, 'Guía de uso', 'Pregunta cómo hacer algo en la aplicación.'),
-      item('ajustes', Icons.settings_outlined, 'Ajustes y estado del sistema', 'Tu cuenta, el estado del servidor y de la IA, tema y tamaño de letra.'),
+      item('ajustes', Icons.settings_outlined, 'Ajustes', 'Tu cuenta, contraseña, tema y tamaño de letra.'),
     ]);
   }
 }

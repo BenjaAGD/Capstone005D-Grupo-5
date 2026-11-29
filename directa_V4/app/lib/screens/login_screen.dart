@@ -203,8 +203,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       ],
                     )),
                   ),
-                  const SizedBox(height: 16),
-                  const _EstadoServidorLogin(),
                 ]),
               ),
             ),
@@ -250,32 +248,6 @@ class _SinConexion extends StatelessWidget {
           ),
         ),
       ]),
-    );
-  }
-}
-
-/// Estado del servidor bajo el formulario. Solo informa: el login habla con Supabase, no con el servidor.
-class _EstadoServidorLogin extends StatelessWidget {
-  const _EstadoServidorLogin();
-  @override
-  Widget build(BuildContext context) {
-    final c = context.c;
-    return AnimatedBuilder(
-      animation: ServidorEstado.instance,
-      builder: (context, _) {
-        final (color, texto) = switch (ServidorEstado.instance.estado) {
-          EstadoServidor.enLinea => (c.low, 'Servidor listo'),
-          EstadoServidor.despertando => (c.info, 'Despertando el servidor… ya puedes iniciar sesión'),
-          EstadoServidor.sinConexion => (c.med, 'El servidor no responde por ahora'),
-          EstadoServidor.desconocido => (c.text3, ''),
-        };
-        if (texto.isEmpty) return const SizedBox.shrink();
-        return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 8),
-          Flexible(child: Text(texto, style: TextStyle(color: c.text2, fontSize: Fs.sm))),
-        ]);
-      },
     );
   }
 }

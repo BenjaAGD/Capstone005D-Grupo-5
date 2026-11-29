@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/models.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
@@ -12,7 +13,7 @@ class DocumentosScreen extends StatelessWidget {
 
   Future<void> _elegir(BuildContext context) async {
     final st = context.read<AppState>();
-    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: const ['pdf', 'docx', 'doc', 'xlsx', 'xls']);
+    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: const ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'csv']);
     if (f == null) return;
     final bytes = await f.xFile.readAsBytes();
     await st.subirArchivo(f.name, bytes);
@@ -25,7 +26,7 @@ class DocumentosScreen extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       PageHead(
         title: 'Documentos',
-        subtitle: 'Sube un PDF, Word o Excel. Se indexa y analiza con los ${st.totalAgentes} agentes automáticamente. Cuando termine, podrás consultarlo.',
+        subtitle: 'Sube un PDF, Word, Excel o CSV. Se indexa y analiza con los ${st.totalAgentes} agentes automáticamente. Cuando termine, podrás consultarlo.',
       ),
       const BackendAviso(),
       GgCard(
@@ -43,7 +44,7 @@ class DocumentosScreen extends StatelessWidget {
                   const SizedBox(height: 8),
                   const Text('Subir un documento', style: TextStyle(fontWeight: FontWeight.w700, fontSize: Fs.lg)),
                   const SizedBox(height: 4),
-                  Text('PDF, Word o Excel · análisis automático al terminar la indexación',
+                  Text('PDF, Word, Excel o CSV · análisis automático al terminar la indexación',
                       textAlign: TextAlign.center, style: TextStyle(fontSize: Fs.sm, color: c.text2)),
                 ]),
               ),
@@ -83,7 +84,7 @@ class _Progreso extends StatelessWidget {
       'analisis' => 'Analizando con $total agentes',
       'listo' => 'Listo',
       _ when p['estado'] == 'Error' || (p['motivo'] != null && '${p['motivo']}'.isNotEmpty) =>
-        'Falló: ${p['motivo'] ?? 'no se pudo indexar el documento'}. Vuelve a subirlo.',
+        mensajeAmigable(p['motivo'], siTecnico: 'No pudimos procesar el documento. Vuelve a subirlo en unos segundos.'),
       _ => '${p['estado'] ?? 'Procesando'}',
     };
     return Padding(

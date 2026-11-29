@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/asistente.dart';
@@ -106,7 +107,7 @@ class _DocumentoLecturaScreenState extends State<DocumentoLecturaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = mensajeAmigable(e);
         _cargando = false;
       });
     }
@@ -157,7 +158,7 @@ class _DocumentoLecturaScreenState extends State<DocumentoLecturaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = mensajeAmigable(e);
         _cargandoPagina = false;
       });
     }
@@ -306,7 +307,7 @@ class _DocumentoLecturaScreenState extends State<DocumentoLecturaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorBusqueda = e.toString().replaceFirst('Exception: ', '');
+        _errorBusqueda = mensajeAmigable(e);
         _cargandoBusqueda = false;
       });
     }
@@ -434,7 +435,7 @@ class _DocumentoLecturaScreenState extends State<DocumentoLecturaScreen> {
             const SizedBox(height: 6),
             Text(_error!, style: TextStyle(color: c.text2)),
             const SizedBox(height: 4),
-            Text('Si el servidor se actualizó hace poco, espera a que termine de reiniciar y reintenta.',
+            Text('Espera unos segundos y vuelve a intentar.',
                 style: TextStyle(fontSize: Fs.sm, color: c.text3)),
             Align(
               alignment: Alignment.centerRight,

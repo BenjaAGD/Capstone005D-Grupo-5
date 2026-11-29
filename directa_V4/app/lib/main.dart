@@ -6,7 +6,6 @@ import 'core/config.dart';
 import 'core/servidor_estado.dart';
 import 'core/store.dart';
 import 'core/theme.dart';
-import 'screens/bloqueo_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/shell.dart';
 import 'state/app_state.dart';
@@ -76,7 +75,7 @@ class DirectaApp extends StatelessWidget {
         return ChangeNotifierProvider(
           key: ValueKey(user!.id),
           create: (_) => AppState(store.forUser(user.id))..init(),
-          child: AppConSesion(uid: user.id),
+          child: const AppConSesion(),
         );
       },
     );
@@ -86,10 +85,7 @@ class DirectaApp extends StatelessWidget {
 /// La app una vez iniciada la sesión. Necesita un [AppState] más arriba en el árbol
 /// (las pruebas lo crean con un cliente HTTP simulado).
 class AppConSesion extends StatelessWidget {
-  const AppConSesion({super.key, this.uid});
-
-  /// Usuario de la sesión; con él se activa el bloqueo con PIN/huella. Sin uid (pruebas) no bloquea.
-  final String? uid;
+  const AppConSesion({super.key});
 
   @override
   Widget build(BuildContext context) => Consumer<AppState>(
@@ -106,8 +102,7 @@ class AppConSesion extends StatelessWidget {
               data: MediaQuery.of(context).copyWith(
                 textScaler: TextScaler.linear((sistema * st.textScale).clamp(0.8, 1.6)),
               ),
-              // PIN / huella: solo con cuenta real (sin uid no bloquea).
-              child: BloqueoGate(uid: uid, child: child!),
+              child: child!,
             );
           },
           home: st.iniciado ? const Shell() : const _Cargando(),
@@ -123,7 +118,7 @@ class _Cargando extends StatelessWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             CircularProgressIndicator(),
             SizedBox(height: 14),
-            Text('Conectando con el servidor…'),
+            Text('Cargando…'),
           ]),
         ),
       );

@@ -35,8 +35,12 @@ VERIFICAR_ANALISIS = os.getenv("VERIFICAR_ANALISIS", "1").strip().lower() not in
 # "unificado": una sola llamada con los tres revisores (más barato). "separado": tres llamadas en paralelo.
 MODO_SUBAGENTES = os.getenv("VERIFICADOR_SUBAGENTES", "unificado").strip().lower()
 MAX_AFIRMACIONES = 12
-MAX_CHARS_FRAGMENTO = 1100
+MAX_CHARS_FRAGMENTO = 1800  # las tablas en Markdown ocupan más que el texto
 MAX_FRAGMENTOS = 14
+# Una tabla completa entra hasta este largo; el total queda igual que antes (14 x 1800), para no pasar
+# el límite de tokens por minuto del verificador (Groq, plan gratis).
+MAX_CHARS_TABLA = int(os.getenv("VERIFICADOR_MAX_CHARS_TABLA") or 6000)
+MAX_CHARS_TOTAL = int(os.getenv("VERIFICADOR_MAX_CHARS_TOTAL") or MAX_CHARS_FRAGMENTO * MAX_FRAGMENTOS)
 
 ESTADOS = ("respaldada", "parcial", "no_respaldada", "contradicha")
 SELLOS = {
@@ -514,9 +518,18 @@ def _prompt_verificador(claves):
 
 
 def _formatear_fragmentos(fragmentos):
-    partes = []
+    """Fragmentos numerados F1..Fn para el revisor. Una tabla completa (migracion_v10) tiene más espacio
+    que un fragmento de texto; el total no pasa de MAX_CHARS_TOTAL. Si se acaba el espacio se dejan
+    fuera los últimos (nunca uno del medio, para que la numeración siga calzando)."""
+    partes, usado = [], 0
     for i, f in enumerate(fragmentos[:MAX_FRAGMENTOS], 1):
-        partes.append(f"[F{i} · Página {f.get('page_number') or '?'}]\n{(f.get('content') or '')[:MAX_CHARS_FRAGMENTO]}")
+        disponible = MAX_CHARS_TOTAL - usado
+        if partes and disponible < 300:
+            break
+        tope = MAX_CHARS_TABLA if f.get("tabla_completa") else MAX_CHARS_FRAGMENTO
+        texto = (f.get("content") or "")[:min(tope, disponible)]
+        usado += len(texto)
+        partes.append(f"[F{i} · Página {f.get('page_number') or '?'}]\n{texto}")
     return "\n\n".join(partes)
 
 
@@ -783,10 +796,12 @@ def _prompt_verif_senales():
     )
 
 
-def verificar_senales(resultados, fragmentos, fecha_corte=None):
+def verificar_senales(resultados, fragmentos, fecha_corte=None, fragmentos_ia=None):
     """Revisa las señales altas y críticas de un grupo de agentes y anota el resultado en cada una.
     Una señal contradicha por el documento baja a severidad 'baja' (se guarda la original).
-    Modifica `resultados` en el lugar y devuelve un resumen."""
+    Modifica `resultados` en el lugar y devuelve un resumen.
+    `fragmentos` se usa para la revisión por código (todas las cifras del documento);
+    `fragmentos_ia` (opcional) son los que se muestran al verificador de IA."""
     fragmentos = [f for f in (fragmentos or []) if isinstance(f, dict) and (f.get("content") or "").strip()]
     objetivo = []
     for ag, r in (resultados or {}).items():
@@ -804,7 +819,7 @@ def verificar_senales(resultados, fragmentos, fecha_corte=None):
     lista = "\n".join(f"S{i} [{ag}] ({s.get('severidad')}) {s.get('titulo', '')}: {s.get('descripcion', '')}"
                       for i, (ag, s) in enumerate(objetivo, 1))
     usuario = (f"FECHA DE CORTE ESTIMADA: {fc.isoformat() if fc else 'no identificada'}\n\nSEÑALES A REVISAR:\n{lista}\n\n"
-               f"FRAGMENTOS DEL DOCUMENTO:\n{_formatear_fragmentos(fragmentos)}\n\nDevuelve el JSON.")
+               f"FRAGMENTOS DEL DOCUMENTO:\n{_formatear_fragmentos(fragmentos_ia or fragmentos)}\n\nDevuelve el JSON.")
     try:
         texto, proveedor = _ia.llamar_llm_verificador(_prompt_verif_senales(), usuario, temperatura=0.0,
                                                       max_tokens=1800, json_mode=True)

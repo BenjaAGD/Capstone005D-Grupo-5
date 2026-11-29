@@ -1,5 +1,5 @@
-/// Dirección del backend por defecto. Se puede cambiar dentro de la app (Más → Servidor)
-/// o al compilar:  flutter build apk --dart-define=API_BASE_URL=https://mi-servidor
+/// Dirección del backend. Se elige al compilar (la app no la muestra ni permite cambiarla):
+///   flutter build apk --dart-define=API_BASE_URL=https://mi-servidor
 class Config {
   Config._();
   static const _definida = String.fromEnvironment('API_BASE_URL');

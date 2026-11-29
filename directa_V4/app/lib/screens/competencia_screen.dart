@@ -25,7 +25,7 @@ class CompetenciaScreen extends StatelessWidget {
           icon: Icons.compare_arrows,
           title: 'Todavía no hay competidores',
           text: 'Agrega la memoria anual pública de otra empresa. La comparación por área y las brechas aparecerán '
-              'cuando el servidor incluya el módulo de competencia.',
+              'cuando esta función esté disponible.',
           action: GgButton('Agregar competidor', icon: Icons.add, expand: true, onTap: () {
             Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AgregarCompetidorScreen()));
           }),
@@ -100,7 +100,7 @@ class _AgregarCompetidorScreenState extends State<AgregarCompetidorScreen> {
 
   void _agregar() {
     FocusScope.of(context).unfocus();
-    context.read<AppState>().toast('Esta función se activa cuando el servidor incluya el módulo de competencia.');
+    context.read<AppState>().toast('Esta función estará disponible próximamente.');
   }
 
   @override

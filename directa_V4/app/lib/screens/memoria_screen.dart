@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../core/models.dart';
 import '../core/saver.dart';
 import '../core/store.dart';
+import '../core/mensajes.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/trabajo_memoria.dart';
@@ -98,7 +99,7 @@ class _MemoriaScreenState extends State<MemoriaScreen> {
       final caps = data!['capitulos'] as List;
       if (cap == null || !caps.any((c) => c['id'] == cap)) cap = '${caps.first['id']}';
     } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
+      error = mensajeAmigable(e);
       data = null;
     }
     if (mounted) setState(() => cargando = false);
@@ -116,7 +117,7 @@ class _MemoriaScreenState extends State<MemoriaScreen> {
       sug[c0] = Map<String, dynamic>.from(r);
       sugMsg = r['cache'] == true ? 'Borrador listo (sin nueva consulta a la IA).' : 'Borrador listo.';
     } catch (e) {
-      sugMsg = 'No se pudo sugerir: ${e.toString().replaceFirst('Exception: ', '')}';
+      sugMsg = 'No se pudo sugerir: ${mensajeAmigable(e)}';
     }
     if (mounted) setState(() => sugiriendo = false);
   }
