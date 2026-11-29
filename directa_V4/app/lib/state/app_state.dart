@@ -446,8 +446,8 @@ class AppState extends ChangeNotifier {
       return;
     }
     final ext = nombre.toLowerCase().split('.').last;
-    if (!['pdf', 'docx', 'doc', 'xlsx', 'xls'].contains(ext)) {
-      toast('Solo se aceptan PDF, Word o Excel', err: true);
+    if (!['pdf', 'docx', 'doc', 'xlsx', 'xls', 'csv'].contains(ext)) {
+      toast('Solo se aceptan PDF, Word, Excel o CSV', err: true);
       return;
     }
     final documentId = _uuid();

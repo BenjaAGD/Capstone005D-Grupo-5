@@ -18,7 +18,7 @@ class InicioScreen extends StatelessWidget {
     final st = context.read<AppState>();
     final f = await FilePicker.pickFile(
       type: FileType.custom,
-      allowedExtensions: const ['pdf', 'docx', 'doc', 'xlsx', 'xls'],
+      allowedExtensions: const ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'csv'],
     );
     if (f == null) return;
     final bytes = await f.xFile.readAsBytes();
@@ -299,7 +299,7 @@ class InicioScreen extends StatelessWidget {
             Text(st.subiendo ? 'Cargando documento…' : 'Cargar documento para analizar',
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: Fs.lg)),
             const SizedBox(height: 3),
-            Text('PDF, Word o Excel. La IA lo indexa y lo revisa con los agentes.',
+            Text('PDF, Word, Excel o CSV. La IA lo indexa y lo revisa con los agentes.',
                 style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.35)),
           ])),
           const SizedBox(width: 8),

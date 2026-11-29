@@ -15,3 +15,4 @@ matplotlib>=3.8          # gráficos de los PDF (memoria e informe)
 
 reportlab>=4.0
 pypdfium2>=4.30          # páginas originales del PDF para el lector
+pdfplumber>=0.11         # detecta las tablas de los PDF para pasarlas a la IA como tablas
