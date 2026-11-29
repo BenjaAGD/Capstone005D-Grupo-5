@@ -18,6 +18,7 @@ import 'package:directa_gg_app/screens/indicadores_screen.dart' show semaforo;
 import 'package:directa_gg_app/screens/login_screen.dart';
 import 'package:directa_gg_app/screens/registro_screen.dart';
 import 'package:directa_gg_app/state/app_state.dart';
+import 'package:directa_gg_app/widgets/common.dart' show MarkdownLite;
 
 /// Respuestas guardadas del backend (test/fixtures).
 String fx(String n) => File('test/fixtures/$n').readAsStringSync();
@@ -163,6 +164,30 @@ void main() {
         }
       });
     }, timeout: const Timeout(Duration(minutes: 2)));
+
+    testWidgets('las respuestas muestran tablas, títulos y listas sin desbordes ($nombre, texto ${textoSistema}x)', (tester) async {
+      await _enCelular(tester, tam, () async {
+        const texto = '## Resultados del trimestre\n'
+            'Tabla: Ventas por región (página 4)\n'
+            '| Región | 2025 | 2026 |\n| --- | ---: | ---: |\n| Norte | \$1.200 millones | \$1.450 millones |\n| Sur | \$800 millones | \$760 millones |\n'
+            '---\n'
+            'Tabla: Indicadores financieros\n'
+            '| Indicador | 2024 | 2025 | 2026 | Variación |\n|---|---|---|---|---|\n| Margen EBITDA | 18% | 17% | 15% | -3 pp |\n'
+            '- El **margen** cae dos años seguidos.\n1. Revisar costos del Sur.';
+        await tester.pumpWidget(MaterialApp(
+            theme: AppTheme.build(Brightness.light),
+            home: const Scaffold(body: SingleChildScrollView(padding: EdgeInsets.all(16), child: MarkdownLite(texto)))));
+        await _esperar(tester, 2);
+        expect(find.byType(Table), findsOneWidget, reason: 'la tabla de 3 columnas se muestra como tabla');
+        expect(find.textContaining('Norte'), findsOneWidget);
+        expect(find.textContaining('1.450 millones'), findsOneWidget);
+        expect(find.textContaining('Margen EBITDA'), findsOneWidget, reason: 'la tabla ancha se muestra por filas');
+        expect(find.textContaining('Variación: '), findsOneWidget);
+        expect(find.textContaining('Resultados del trimestre'), findsOneWidget);
+        expect(find.textContaining('| ---'), findsNothing);
+        expect(find.textContaining('##'), findsNothing);
+      });
+    });
 
     testWidgets('recorre todas las pantallas con datos del backend ($nombre, texto ${textoSistema}x)', (tester) async {
       SharedPreferences.setMockInitialValues({Store.kFont: 1.0});

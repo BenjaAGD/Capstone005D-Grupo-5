@@ -646,7 +646,9 @@ FORMATO_RESPUESTA_GG = (
     "**Qué falta o qué riesgo queda:** el dato que no consta en los fragmentos o el riesgo si la pregunta no se puede "
     "responder bien.\n"
     "Si los fragmentos no permiten contestar, dilo en el Hallazgo ('En los fragmentos revisados no consta…') y usa "
-    "las otras tres partes para preparar al gerente. Máximo 220 palabras en total."
+    "las otras tres partes para preparar al gerente. Máximo 220 palabras en total.\n"
+    "Si el Hallazgo compara varias cifras (años, unidades, escenarios), ponlas en una tabla Markdown corta "
+    "(| Concepto | Valor | Página |) justo después del título; la tabla no cuenta en el máximo de palabras."
 )
 
 NIVELES_GUIA = {

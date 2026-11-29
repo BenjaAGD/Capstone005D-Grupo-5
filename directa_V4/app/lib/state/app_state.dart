@@ -49,27 +49,14 @@ class AppState extends ChangeNotifier {
   final Store store;
   final Api api;
 
+  /// La dirección del servidor viene de la compilación (--dart-define=API_BASE_URL); ya no se
+  /// cambia dentro de la app. Una dirección guardada por una versión anterior se reemplaza.
   static String _apiInicial(Store store) {
-    final guardada = store.getString(Store.kApi)?.trim();
-    if (guardada == null || guardada.isEmpty || _esUrlLocal(guardada)) {
-      final predeterminada = Config.apiPorDefecto();
+    final predeterminada = Config.apiPorDefecto();
+    if (store.getString(Store.kApi)?.trim() != predeterminada) {
       unawaited(store.setString(Store.kApi, predeterminada));
-      return predeterminada;
     }
-    return guardada;
-  }
-
-  static bool _esUrlLocal(String valor) {
-    final host = Uri.tryParse(valor)?.host.toLowerCase();
-    if (host == null || host.isEmpty) return true;
-    if (host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2' || host == '::1') return true;
-    if (host.startsWith('10.') || host.startsWith('192.168.')) return true;
-    final partes = host.split('.');
-    if (partes.length == 4 && partes[0] == '172') {
-      final segundo = int.tryParse(partes[1]);
-      if (segundo != null && segundo >= 16 && segundo <= 31) return true;
-    }
-    return false;
+    return predeterminada;
   }
 
   // ---------------------------------------------------------------- preferencias

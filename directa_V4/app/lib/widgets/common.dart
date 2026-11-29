@@ -517,7 +517,8 @@ class _AvisoServidor extends StatelessWidget {
   }
 }
 
-/// Markdown mínimo, igual que renderMarkdownLigero() del MVP: párrafos, listas "-" y "1.", **negrita** y *cursiva*.
+/// Markdown para las respuestas de la IA: párrafos, títulos (#), listas "-" y "1.", **negrita**, *cursiva*
+/// y tablas (| col |), pensadas para celular.
 class MarkdownLite extends StatelessWidget {
   const MarkdownLite(this.texto, {super.key, this.size = Fs.body, this.color});
   final String texto;
@@ -541,13 +542,98 @@ class MarkdownLite extends StatelessWidget {
     return out;
   }
 
+  static List<String> _celdas(String linea) {
+    var l = linea.trim();
+    if (l.startsWith('|')) l = l.substring(1);
+    if (l.endsWith('|')) l = l.substring(0, l.length - 1);
+    return [for (final c in l.split('|')) c.trim()];
+  }
+
+  static bool _esSeparador(String linea) => RegExp(r'^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$').hasMatch(linea.trim());
+
+  /// Tabla Markdown pensada para celular: hasta 3 columnas, una tabla a todo el ancho;
+  /// con más columnas, una tarjeta por fila ("Encabezado: valor"), sin desplazamiento horizontal.
+  Widget _tabla(BuildContext context, List<String> lineas, TextStyle base) {
+    final c = context.c;
+    final filas = [for (final l in lineas) if (!_esSeparador(l)) _celdas(l)];
+    if (filas.isEmpty) return const SizedBox.shrink();
+    final encabezado = filas.first;
+    final datos = filas.skip(1).toList();
+    final chico = base.copyWith(fontSize: (size - 1).clamp(Fs.sm, size).toDouble(), height: 1.35);
+    final negrita = chico.copyWith(fontWeight: FontWeight.w700);
+    if (encabezado.length <= 3) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Table(
+          border: TableBorder.all(color: c.border, borderRadius: BorderRadius.circular(8)),
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          children: [
+            for (var i = 0; i < filas.length; i++)
+              TableRow(
+                decoration: BoxDecoration(color: i == 0 ? c.surface2 : null),
+                children: [
+                  for (var j = 0; j < encabezado.length; j++)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                      child: Text.rich(TextSpan(
+                          style: i == 0 ? negrita : chico,
+                          children: _inline(j < filas[i].length ? filas[i][j] : '', i == 0 ? negrita : chico))),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      );
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final fila in datos)
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (var j = 0; j < encabezado.length; j++)
+              if (j < fila.length && fila[j].isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text.rich(TextSpan(style: chico, children: [
+                    if (encabezado[j].isNotEmpty) TextSpan(text: '${encabezado[j]}: ', style: negrita),
+                    ..._inline(fila[j], chico),
+                  ])),
+                ),
+          ]),
+        ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final base = TextStyle(fontSize: size, height: 1.5, color: color ?? context.c.text);
     final bloques = <Widget>[];
-    for (final linea in texto.split('\n')) {
-      final t = linea.trim();
-      if (t.isEmpty) continue;
+    final lineas = texto.split('\n');
+    for (var i = 0; i < lineas.length; i++) {
+      final t = lineas[i].trim();
+      if (t.isEmpty || RegExp(r'^([-*_])\1{2,}$').hasMatch(t)) continue;
+      if (t.startsWith('|')) {
+        final tabla = <String>[];
+        while (i < lineas.length && lineas[i].trim().startsWith('|')) {
+          tabla.add(lineas[i].trim());
+          i++;
+        }
+        i--;
+        bloques.add(_tabla(context, tabla, base));
+        continue;
+      }
+      final titulo = RegExp(r'^(#{1,3})\s+(.*)$').firstMatch(t);
+      if (titulo != null) {
+        final nivel = titulo.group(1)!.length;
+        final estilo = base.copyWith(fontWeight: FontWeight.w800, height: 1.3, fontSize: size + (nivel == 1 ? 3 : nivel == 2 ? 2 : 1));
+        bloques.add(Padding(
+          padding: EdgeInsets.only(top: bloques.isEmpty ? 0 : 6, bottom: 6),
+          child: Text.rich(TextSpan(style: estilo, children: _inline(titulo.group(2)!, estilo))),
+        ));
+        continue;
+      }
       final ul = RegExp(r'^[-•*]\s+(.*)$').firstMatch(t);
       final ol = RegExp(r'^(\d+)[.)]\s+(.*)$').firstMatch(t);
       if (ul != null || ol != null) {
