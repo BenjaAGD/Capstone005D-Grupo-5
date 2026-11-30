@@ -103,12 +103,22 @@ app = FastAPI(title="Directa MVP", version="3.0")
 # y los errores 401/403 también lleguen con sus cabeceras CORS.
 app.add_middleware(seguridad.AutenticacionDirecta, obtener_cliente=lambda: supabase.real)
 
+# CORS: solo lo necesitan las páginas web que llaman directo al backend desde otro dominio. La app de
+# Android no envía "Origin" y la versión web de Docker llega por nginx en el mismo dominio (/api).
+# - CORS_ORIGINS: dominios web permitidos, separados por coma (ej. https://directa.midominio.cl).
+# - CORS_PERMITIR_LOCALHOST=1 (por defecto): permite http://localhost:<puerto> y 127.0.0.1, que usa
+#   `flutter run -d chrome` en desarrollo. Ponlo en 0 si no se desarrolla contra este servidor.
+# La sesión viaja en el encabezado Authorization (no en cookies), así que no se permiten credenciales.
+CORS_ORIGINS = [o.strip().rstrip("/") for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
+CORS_PERMITIR_LOCALHOST = os.getenv("CORS_PERMITIR_LOCALHOST", "1").strip().lower() not in ("0", "false", "no")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$" if CORS_PERMITIR_LOCALHOST else None,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+    max_age=600,
 )
 
 for _mod in ("dashboard", "memoria", "indicadores", "guia", "tono", "memoria_pdf", "lectura"):
