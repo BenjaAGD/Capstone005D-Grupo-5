@@ -31,6 +31,11 @@ class MainActivity : FlutterFragmentActivity() {
     private val raiz = "Documents/Directa Gerente General"
     private val legado = "Download/DIRECTA"
     private val canalNotif = "directa_progreso"
+    // Alertas de riesgo al terminar un análisis (con sonido normal, a diferencia del progreso).
+    private val canalRiesgo = "directa_riesgos"
+    // Pestaña que se abre al tocar una notificación (por ejemplo "analisis").
+    private val extraDestino = "directa_destino"
+    private var canalFlutter: MethodChannel? = null
 
     // ------------------------------------------------------------------ notificaciones
     private fun gestorNotif(): NotificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -40,6 +45,9 @@ class MainActivity : FlutterFragmentActivity() {
             val canal = NotificationChannel(canalNotif, "Progreso de DIRECTA", NotificationManager.IMPORTANCE_LOW)
             canal.description = "Indexación, análisis y generación de documentos"
             gestorNotif().createNotificationChannel(canal)
+            val riesgos = NotificationChannel(canalRiesgo, "Alertas de riesgo", NotificationManager.IMPORTANCE_DEFAULT)
+            riesgos.description = "Señales críticas y altas detectadas al terminar el análisis de un documento"
+            gestorNotif().createNotificationChannel(riesgos)
         }
     }
 
@@ -51,18 +59,21 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun notificar(id: Int, titulo: String, texto: String, valor: Int, enCurso: Boolean) {
+    private fun notificar(id: Int, titulo: String, texto: String, valor: Int, enCurso: Boolean,
+                          canal: String = canalNotif, destino: String? = null) {
         asegurarCanal()
         val abrir = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (destino != null) putExtra(extraDestino, destino)
         }
         val pi = if (abrir != null) PendingIntent.getActivity(
             this, id, abrir, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE) else null
-        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, canalNotif) else Notification.Builder(this)
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, canal) else Notification.Builder(this)
         // Ícono de silueta (chispa DIRECTA) en celeste; si no existe, el de la app.
         val icono = resources.getIdentifier("ic_stat_directa", "drawable", packageName)
-        val categoria = when (id) { 4101 -> "Documentos"; 4102 -> "Memoria anual"; else -> "DIRECTA" }
+        val categoria = when (id) { 4101 -> "Documentos"; 4102 -> "Memoria anual"; 4103 -> "Riesgos"; else -> "DIRECTA" }
         val tituloFinal = when {
+            canal == canalRiesgo -> titulo
             enCurso && valor in 0..100 -> "$titulo · $valor%"
             !enCurso && !titulo.startsWith("No se pudo") -> "✓ $titulo"
             else -> titulo
@@ -241,12 +252,35 @@ class MainActivity : FlutterFragmentActivity() {
         }.start()
     }
 
+    // La app ya estaba abierta y se tocó una notificación: avisa a Flutter a qué pestaña ir.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val d = intent.getStringExtra(extraDestino) ?: return
+        intent.removeExtra(extraDestino)
+        canalFlutter?.invokeMethod("abrir", d)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "directa/notif").setMethodCallHandler { call, result ->
+        val notif = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "directa/notif")
+        canalFlutter = notif
+        notif.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "permiso" -> { pedirPermisoNotif(); result.success(null) }
+                    "riesgo" -> {
+                        notificar(call.argument<Int>("id") ?: 4103, call.argument<String>("titulo") ?: "DIRECTA",
+                            call.argument<String>("texto") ?: "", 100, false, canalRiesgo,
+                            call.argument<String>("destino") ?: "analisis")
+                        result.success(null)
+                    }
+                    "destinoInicial" -> {
+                        // La app se abrió tocando una notificación: a qué pestaña ir (una sola vez).
+                        val d = intent?.getStringExtra(extraDestino)
+                        intent?.removeExtra(extraDestino)
+                        result.success(d)
+                    }
                     "progreso" -> {
                         notificar(call.argument<Int>("id") ?: 1, call.argument<String>("titulo") ?: "DIRECTA",
                             call.argument<String>("texto") ?: "", call.argument<Int>("valor") ?: -1, true)

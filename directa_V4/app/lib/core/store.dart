@@ -29,6 +29,8 @@ class Store {
   static const kValoraciones = 'directa_valoraciones_v1';
   static const kAsistentePos = 'directa_asistente_pos_v1';
   static const kAsistenteAyuda = 'directa_asistente_ayuda_v1';
+  /// Documentos cuyo aviso de riesgos ya se mostró (para no repetirlo).
+  static const kRiesgosAvisados = 'directa_riesgos_avisados_v1';
 
   String? getString(String k) => _p.getString(_key(k));
   Future<void> setString(String k, String? v) async {

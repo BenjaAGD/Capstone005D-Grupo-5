@@ -253,6 +253,14 @@ class AppState extends ChangeNotifier {
     // El contenido dependiente de documentos mostrará su propio estado vacío o sin conexión.
     iniciado = true;
     notifyListeners();
+    // Tocar una alerta de riesgo abre los hallazgos del análisis.
+    Notificaciones.alAbrir = (destino) {
+      if (destino == 'analisis') go('resultados');
+    };
+    Notificaciones.escuchar();
+    unawaited(Notificaciones.destinoInicial().then((d) {
+      if (d != null) Notificaciones.alAbrir?.call(d);
+    }));
     await cargarAgentes();
     if (docActivo != null) _cargarChat(docActivo!);
     await cargarDocumentos(silencioso: true);
@@ -321,6 +329,19 @@ class AppState extends ChangeNotifier {
         _watch = null;
       }
     });
+  }
+
+  /// Al terminar el análisis, una alerta con las señales críticas y altas (una sola vez por documento;
+  /// si no hay riesgos relevantes no se avisa).
+  Future<void> avisarRiesgos(String documentId, String nombre) async {
+    if (documentId != docActivo) return;
+    final m = mensajeRiesgos(nombre, analisis);
+    if (m == null) return;
+    final avisados = [for (final x in store.getJson<List>(Store.kRiesgosAvisados, const [])) '$x'];
+    if (avisados.contains(documentId)) return;
+    avisados.add(documentId);
+    await store.setJson(Store.kRiesgosAvisados, avisados.length > 100 ? avisados.sublist(avisados.length - 100) : avisados);
+    await Notificaciones.riesgo(m.titulo, m.texto);
   }
 
   Future<void> cargarAnalisis(String documentId) async {
@@ -492,6 +513,7 @@ class AppState extends ChangeNotifier {
               borrador = '';
               await cargarDocumentos(silencioso: true);
               await cargarAnalisis(documentId);
+              await avisarRiesgos(documentId, nombre);
             }
             notifyListeners();
           }
