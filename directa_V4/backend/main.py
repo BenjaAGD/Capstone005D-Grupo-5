@@ -49,6 +49,7 @@ from starlette.concurrency import run_in_threadpool
 load_dotenv()
 
 import seguridad
+import registro
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 # Clave de servicio: solo vive en el servidor (Render). Con ella el backend lee las tablas cerradas por
@@ -118,8 +119,13 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["X-Request-ID"],
     max_age=600,
 )
+
+# Id por petición (cabecera X-Request-ID) y registro de errores 5xx sin datos sensibles (registro.py).
+# Va por fuera de todo, para que también las respuestas 401/403 y los errores lleven el id.
+app.add_middleware(registro.IdentificadorPeticion)
 
 for _mod in ("dashboard", "memoria", "indicadores", "guia", "tono", "memoria_pdf", "lectura"):
     try:
