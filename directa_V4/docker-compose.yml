@@ -1,6 +1,7 @@
 # DIRECTA — Gerencia General
 #   docker compose up --build            -> backend (necesita backend/.env) + app web
-# App web:  http://localhost:8080      Backend:  http://localhost:8000
+# App web:  http://localhost:8081      Backend:  http://localhost:8000
+# La app web reenvía /api al backend de BACKEND_URL (abajo); para usar el backend local: http://backend:8000
 services:
   backend:
     build: ./backend

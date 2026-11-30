@@ -1,200 +1,323 @@
-# DIRECTA · Módulo Gerencia General
+# DIRECTA GG · Módulo Gerencia General (versión 4)
 
-Proyecto completo del MVP: **backend FastAPI** (el que ya existía), **app Flutter** (móvil y web) y **Docker**.
+App para que el Gerente General prepare el directorio con sus documentos (memoria anual, estados
+financieros, informes): **14 agentes de IA** analizan el documento, un **verificador** revisa las
+respuestas contra el texto y la app arma dashboard, informe, indicadores y borrador de memoria.
+
+Este README describe lo que está en el repositorio y se comprobó con pruebas. Lo que falta está en
+[11. Limitaciones y pendientes](#11-limitaciones-y-pendientes).
+
+## 1. Arquitectura
 
 ```
-directa/
-├── backend/                  MVP FastAPI (main.py v2.9 + dashboard, memoria, indicadores, guía)
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   ├── .env.example          copia a .env y pon tus llaves (Supabase, Gemini, NVIDIA, Groq)
-│   ├── base_de_datos.sql     todas las tablas y la función de búsqueda para Supabase (instalación desde cero)
-│   ├── verificador.py        revisa cada respuesta en 3 capas (código, otro modelo, corrección)
-│   ├── aprendizaje.py        valoraciones 👍/👎 y lecciones por agente (con aprobación y prueba)
-│   ├── tono.py               perfil de tono de la memoria, aprendido de memorias anteriores
-│   ├── memoria_pdf.py        borrador completo de la memoria en PDF (portada, carta, capítulos)
-│   ├── graficos.py           gráficos de los PDF (matplotlib)
-│   ├── persistencia.py       guarda en Supabase; si falta la tabla, en un archivo local
-│   ├── pruebas/              conjunto de prueba (memoria CSAV 2024) y evaluador del verificador
-│   ├── web/                  páginas web del MVP, con HTML, CSS y JavaScript separados
-│   │   ├── index.html        panel principal (se abre con ?api=URL-del-backend)
-│   │   ├── dashboard.html    ┐
-│   │   ├── memoria.html      ├ el backend las sirve en /dashboard.html, /memoria.html, /indicadores.html
-│   │   ├── indicadores.html  ┘
-│   │   ├── css/              base-modulos.css (común a los 3 módulos) + un .css por página
-│   │   └── js/               tema.js (tema claro/oscuro) + un .js por página
-├── docs/auditoria_agentes.md  revisión de los 14 agentes y resultados del verificador
-├── app/                      App Flutter "DIRECTA GG" (Android, iOS y web)
-│   ├── Dockerfile            versión web servida con nginx
-│   └── nginx.conf.template   reenvía /api/ al backend
-├── docker-compose.yml        backend + app web
-├── render.yaml               publicar el backend en Render (Docker, gratis)
-└── codemagic.yaml            compilar el APK en la nube (Codemagic)
+ App Flutter (Android · web)                 Backend FastAPI (Render, Docker)              Supabase
+ ───────────────────────────                 ────────────────────────────────              ────────
+ Login, registro y recuperación  ── Auth ───────────────────────────────────────────────▶ Auth (correo + contraseña)
+ Huella / bloqueo del teléfono (opcional, local)
+ Pantallas  ── HTTPS + Authorization: Bearer <token> ──▶  seguridad.py (middleware)
+                                                          · valida la sesión y la empresa
+                                                          · documentos solo de la propia empresa
+                                                          · registra los accesos (auditoría)
+                                                          main.py + módulos ── clave de servicio ─▶ Postgres (+ pgvector)
+                                                          ia_config.py ──▶ Gemini (principal)            Storage (PDF originales)
+                                                                       ──▶ Groq (respaldo y verificador)
+                                                                       ──▶ NVIDIA (embeddings)
 ```
 
-## 1. Levantar todo con Docker
+- La app **no lee tablas de Supabase directamente**: solo usa Supabase Auth. Todos los datos pasan por el backend.
+- El backend usa la **clave de servicio** de Supabase (solo en el servidor) y filtra todo por la empresa de la cuenta.
 
-Requisito: Docker Desktop.
+## 2. Tecnologías
 
-Necesitas tus llaves de Supabase y de la IA:
+| Parte | Tecnología |
+|---|---|
+| App | Flutter 3.50 (Dart ^3.13), Provider, `supabase_flutter` 2.18, `local_auth` 3.0, `http`, `pdfx` |
+| Backend | Python 3.12, FastAPI, Uvicorn, `supabase` (Python), LangChain (lectura y división de texto), `pdfplumber`, `python-docx`, `openpyxl`, `xhtml2pdf`, `matplotlib` |
+| Base de datos | Supabase: Postgres con `pgvector`, Auth y Storage |
+| IA | Gemini (`gemini-3.8-flash` por defecto), Groq, NVIDIA (embeddings) |
+| Despliegue | Docker, Render (backend), nginx (versión web), Codemagic (APK) |
+
+## 3. Estructura de carpetas
+
+```
+directa_V4/
+├── app/                         App Flutter "DIRECTA GG" (Android y web)
+│   ├── lib/core/                API, sesión, mensajes, huella (desbloqueo.dart), tema
+│   ├── lib/screens/             pantallas (login, registro, inicio, análisis, dashboard, memoria…)
+│   ├── lib/state/app_state.dart estado de la app
+│   ├── lib/widgets/             componentes comunes, asistente, verificación
+│   ├── test/                    pruebas (app_test.dart + respuestas grabadas del backend)
+│   ├── android/                 proyecto Android (minSdk 23, FlutterFragmentActivity)
+│   ├── Dockerfile               versión web servida con nginx
+│   └── nginx.conf.template      reenvía /api/ al backend (mismo dominio)
+├── backend/                     FastAPI
+│   ├── main.py                  rutas principales, carga y análisis de documentos, chat, informe
+│   ├── seguridad.py             sesión obligatoria, documentos por empresa y auditoría de accesos
+│   ├── ia_config.py             proveedor de IA (Gemini / Groq / NVIDIA) y límites
+│   ├── agentes.py               los 14 agentes y sus preguntas guía
+│   ├── extraccion.py            lectura completa de PDF, Word, Excel y CSV, con tablas en Markdown
+│   ├── verificador.py           revisión de respuestas en 3 capas
+│   ├── dashboard.py · memoria.py · memoria_pdf.py · indicadores.py · tono.py · aprendizaje.py · guia.py · lectura.py
+│   ├── base_de_datos.sql        tablas desde cero (¡borra todo!) · migracion_v6 … v11 (ver 4.2)
+│   ├── test_*.py                pruebas del backend (sin llaves ni red)
+│   ├── requirements.txt · Dockerfile · .env.example
+├── supabase/                    plantillas de correo (confirmar cuenta, cambiar contraseña)
+├── docs/auditoria_agentes.md    revisión de los 14 agentes
+├── .env.example                 variables para compilar la versión web con Docker
+├── docker-compose.yml           backend + versión web
+├── render.yaml                  backend en Render
+└── codemagic.yaml               compilar el APK en la nube
+```
+
+## 4. Instalación y ejecución
+
+### 4.1 Variables de entorno
+
+Nunca subas archivos `.env` a GitHub (están en `.gitignore`). Usa los ejemplos `backend/.env.example` y `.env.example`.
+
+**`backend/.env`** (servidor; en Render van en *Environment*):
+
+| Variable | Obligatoria | Para qué |
+|---|---|---|
+| `SUPABASE_URL` | sí | Dirección del proyecto Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | sí | Clave de servicio. **Solo en el servidor**, nunca en la app |
+| `AI_PROVIDER` | no (`gemini`) | `gemini` o `groq` |
+| `GEMINI_API_KEY` | sí, con Gemini | Llave de Google AI Studio |
+| `NVIDIA_API_KEY` | sí | Embeddings (búsqueda dentro de los documentos) |
+| `GROQ_API_KEY_1` | recomendada | Respaldo y verificador cuando Gemini redacta |
+| `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `GEMINI_RESERVA_RAZONAMIENTO` | no | Ajustes de Gemini |
+| `CONTEXTO_MAX_CHARS`, `MAX_TOKENS_GRUPO`, `ANALISIS_MAX_PARTES`, `MAX_TOKENS_CHAT`, `MAX_CHARS_TABLA_COMPLETA` | no | Límites del análisis (se ajustan solos según el proveedor) |
+| `VERIFICAR_CHAT`, `VERIFICAR_ANALISIS`, `VERIFICADOR_PROVEEDOR`, `VERIFICADOR_SUBAGENTES` | no | Verificador (ver 8.3) |
+| `CORS_ORIGINS` | no | Dominios web que llaman directo al backend, separados por coma |
+| `CORS_PERMITIR_LOCALHOST` | no (`1`) | Permite `http://localhost:<puerto>` (para `flutter run -d chrome`) |
+| `AUDITORIA_ACCESOS` | no (`1`) | `0` desactiva el registro de accesos |
+
+No dejes líneas vacías como `GEMINI_MODEL=`: si no usas una variable, bórrala.
+
+**`.env` de la raíz** (solo para compilar la versión web con Docker): `SUPABASE_PUBLIC_URL` y
+`SUPABASE_PUBLIC_KEY` (la clave *publishable*/anon, que sí puede ir en la app).
+
+### 4.2 Base de datos (Supabase → SQL Editor)
+
+- Instalación **desde cero**: `backend/base_de_datos.sql` (empieza **borrando todas las tablas**) y luego las migraciones.
+- Proyecto existente: solo las migraciones que falten, **en este orden**. Todas se pueden correr más de una vez.
+
+| Migración | Qué hace |
+|---|---|
+| `migracion_v6_storage_documentos.sql` | Guarda el PDF original para el lector (no borrar: sin él se pierde el visor de PDF) |
+| `migracion_v7_empresas_y_registro.sql` | Empresas autorizadas y control del registro |
+| `migracion_v8_seguridad.sql` | Quita las políticas abiertas y deja las tablas solo para el backend. **Antes de correrla**, agrega `SUPABASE_SERVICE_ROLE_KEY` en Render y despliega el backend |
+| `migracion_v9_perfiles.sql` | Perfiles con RUT único |
+| `migracion_v10_tablas_y_busqueda.sql` | Tablas completas (`document_tablas`) y búsqueda por palabras exactas |
+| `migracion_v11_auditoria.sql` | Registro de accesos a documentos (`auditoria_accesos`) |
+
+Cada migración termina con consultas de revisión. Por ejemplo, la v8 debe mostrar 0 políticas abiertas.
+Sin la v10 o la v11, el backend sigue funcionando y solo lo avisa en el registro.
+
+### 4.3 Con Docker (backend + versión web)
+
 ```bash
 cp backend/.env.example backend/.env     # y complétalo
+cp .env.example .env                     # SUPABASE_PUBLIC_URL y SUPABASE_PUBLIC_KEY
 docker compose up --build
 ```
+- Backend local: <http://localhost:8000> (documentación en <http://localhost:8000/docs>)
+- Versión web: <http://localhost:8081>. nginx reenvía `/api` al backend de `BACKEND_URL` en `docker-compose.yml`,
+  que hoy apunta al de Render. Para usar el backend local, cámbialo a `http://backend:8000`.
 
-- App web: <http://localhost:8080>
-- Backend: <http://localhost:8000> (documentación automática en <http://localhost:8000/docs>)
+### 4.4 Backend sin Docker
 
-La primera construcción de la app web tarda unos minutos porque descarga Flutter.
+```bash
+cd backend
+python -m venv .venv && .venv/Scripts/activate      # en Linux/Mac: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
+```
 
-## 2. La app móvil
+### 4.5 App Flutter
 
-Hecha en Flutter con las mismas pantallas del `index.html` del MVP:
+La app necesita tres valores al compilar (no se cambian dentro de la app):
 
-| Pestaña / menú | Qué hace | Endpoints |
-|---|---|---|
-| Inicio | Estado del documento, acción principal, atajos y pasos de preparación | `/api/documentos`, `/api/analisis-completos/{id}` |
-| Documentos | Subir PDF/Word/Excel con progreso, activar, eliminar | `/api/subir-informe/`, `/api/progreso/{id}`, `DELETE /api/documentos/{id}` |
-| Preguntar | Chat con los 14 agentes en streaming, **sello de verificación**, fuentes, 👍/👎, **ruta de preguntas guía** por agente | `/api/consultar-stream/`, `/api/verificar/`, `/api/ruta-preguntas/{id}/{agente}`, `/api/valoraciones` |
-| Resultados | Puntaje global, señales (con marca si el verificador las revisó), omisiones, preguntas, por agente | `/api/analisis-completos/{id}`, `/api/verificar-analisis/{id}` |
-| Más → Preparar mi reunión | Preguntas probables del directorio por severidad, con respuesta sugerida revisada | `/api/preparar-reunion/{id}`, `/api/preparar-reunion/{id}/respuestas` |
-| Más → Informe IA | Elegir contenidos y descargar el PDF | `/api/informe/` |
-| Más → Dashboard | Gráficos, semáforo, señales, plan de acción, Excel, comparación | `/api/dashboard/…` |
-| Más → Memoria Anual | Pestañas **Borrador en un paso** (PDF completo con gráficos), **Capítulos** NCG 461 y **Perfil de tono** | `/api/memoria/…`, `/api/memoria/borrador`, `/api/memoria/perfil-tono` |
-| Más → Indicadores | KPI/KRI sugeridos y propios, soluciones con IA, PDF, copia | `/api/indicadores/…` |
-| Más → Aprendizaje de los agentes | Resumen de valoraciones y lecciones: aprobar, rechazar, editar, probar, revertir | `/api/valoraciones/resumen`, `/api/lecciones…` |
-| Asistente (botón flotante) | Pestañas "Preguntar al documento" y "Ayuda de la app", con sugerencias según la pantalla | `/api/consultar/`, `/api/guia/preguntar` |
-| Más → Ajustes | Cuenta (nombre, contraseña, cerrar sesión), tema y tamaño de letra | Supabase Auth |
-
-Lo que en el MVP se guardaba en el navegador (chat, ítems del informe, plan de acción, notas de la memoria, indicadores propios) aquí se guarda en el teléfono.
-
-**Probarla en un emulador o teléfono** (requiere Flutter instalado):
 ```bash
 cd app
 flutter pub get
-flutter run
+flutter run --dart-define=SUPABASE_PUBLIC_URL=https://xxxx.supabase.co \
+            --dart-define=SUPABASE_PUBLIC_KEY=<clave publishable> \
+            --dart-define=API_BASE_URL=https://capstone005d-grupo-5.onrender.com
 ```
-La dirección del backend se elige al compilar con `--dart-define=API_BASE_URL=…` (la app no la muestra):
-- emulador Android con Docker en el mismo computador: `flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000`
-- teléfono real en la misma WiFi: `flutter run --dart-define=API_BASE_URL=http://IP-de-tu-computador:8000`
+- Sin `API_BASE_URL`, se usa `https://capstone005d-grupo-5.onrender.com` (`lib/core/config.dart`).
+- Emulador Android con el backend local: `API_BASE_URL=http://10.0.2.2:8000`. Teléfono en la misma WiFi: `http://IP-del-computador:8000`.
+- También se puede usar `--dart-define-from-file=valores.json`. Ese archivo queda fuera del repositorio.
 
-**Compilar el instalador de Android (APK)**:
+**APK de Android:**
 ```bash
-cd app
-flutter build apk --release --dart-define=API_BASE_URL=https://tu-backend
+flutter build apk --release --dart-define=SUPABASE_PUBLIC_URL=... --dart-define=SUPABASE_PUBLIC_KEY=... --dart-define=API_BASE_URL=...
 # queda en app/build/app/outputs/flutter-apk/app-release.apk
 ```
-El APK queda firmado con la llave de pruebas de Flutter: sirve para instalarlo y repartirlo a testers. Para Google Play hay que crear una llave propia (`keystore`).
+El APK queda firmado con la llave de pruebas de Flutter: sirve para testers, no para Google Play, que necesita un `keystore` propio.
 
-**Pruebas automáticas**: `cd app && flutter test` (usan respuestas reales grabadas del backend).
+## 5. Funciones de la app
 
-## 3. Funciones nuevas del backend (versión 3)
-
-### 3.1 Antes de usarlas: tablas de la base de datos
-`backend/base_de_datos.sql` ya incluye las tablas `valoraciones`, `lecciones`, `perfiles_tono` y
-`analisis_diagnosticos`, y la columna `orden` de `document_chunks`.
-
-> **Ojo:** `base_de_datos.sql` empieza borrando todas las tablas. Úsalo solo en una instalación desde cero.
-
-Si esas tablas no existen, la app funciona igual, pero valoraciones, lecciones y perfil de tono se guardan en
-`backend/datos_locales/` (un archivo del servidor). En Render ese archivo se borra en cada reinicio o despliegue.
-`GET /api/estado` (solo para el equipo técnico) muestra dónde se está guardando.
-
-### 3.1b Seguridad de sesión y datos (migración v8)
-- **Sesión obligatoria:** todas las rutas `/api/*` exigen el token de Supabase (`Authorization: Bearer`). Sin él responden 401. Solo `/` (el ping de la app) queda abierta.
-- **Documentos con dueño:** cada documento guarda la empresa que lo subió (`documentos.empresa_rut`). Una persona solo ve, consulta y borra los de su empresa; si pide uno ajeno, el servidor responde "no encontrado".
-- **La empresa de la cuenta** sale de `app_metadata.rut_empresa`, que la persona no puede editar (la copia un trigger al crear la cuenta).
-- **Tablas cerradas:** `migracion_v8_seguridad.sql` quita las políticas abiertas. La app no lee tablas directo; solo el backend, con la clave de servicio.
-
-**Orden para desplegar (importante):**
-1. En Render → Environment agrega `SUPABASE_SERVICE_ROLE_KEY` (Supabase → Project Settings → API → `service_role`). Nunca la pongas en la app ni en GitHub.
-2. Despliega el backend nuevo.
-3. Recién entonces pega `backend/migracion_v8_seguridad.sql` en el SQL Editor de Supabase y revisa los 3 resultados finales (0 políticas abiertas; todas las cuentas y documentos con empresa).
-4. Después pega `backend/migracion_v9_perfiles.sql`: crea la tabla `perfiles` con el RUT único, hace que una cuenta sin confirmar (de más de 24 horas) ya no bloquee el RUT y elimina la tabla `usuarios`, que no se usaba.
-5. Por último pega `backend/migracion_v10_tablas_y_busqueda.sql`: guarda cada tabla completa y agrega la búsqueda por palabras exactas. Si no se corre, el backend funciona igual que antes (solo búsqueda por significado).
-
-**En la app:** se entra solo con correo y contraseña (no hay PIN ni huella), el respaldo automático de Android está desactivado y la app nunca muestra datos técnicos: los errores se ven como mensajes simples ("No pudimos conectar. Intenta nuevamente en unos segundos.") y el detalle queda en los registros del backend. La insignia del perfil dice "RUT válido": solo comprueba el dígito verificador, no que el RUT sea de esa persona.
-
-Pruebas del backend (sin llaves): `cd backend && python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda -v`.
-
-### 3.1b Proveedor de IA y análisis completo
-Los 14 agentes, el chat y el verificador pasan por `ia_config.py`. **Gemini es el proveedor principal** si existe `GEMINI_API_KEY`; si no, se usa Groq.
-
-| Variable | Por defecto | Para qué |
+| Pantalla | Qué hace | Endpoints |
 |---|---|---|
-| `AI_PROVIDER` | `gemini` | `gemini` o `groq` |
-| `GEMINI_API_KEY` | — | Llave de Google AI Studio (solo en `backend/.env` o en Render, nunca en el código) |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Modelo de Gemini |
-| `GEMINI_THINKING_LEVEL` | `medium` | Razonamiento: `low`, `medium` o `high` |
-| `GEMINI_RESERVA_RAZONAMIENTO` | `8192` | Tokens extra para el razonamiento, para que no se coma la respuesta |
-| `NVIDIA_API_KEY` | — | Obligatoria: embeddings de los documentos |
-| `GROQ_API_KEY_1` | — | Respaldo y verificador cuando Gemini redacta |
+| Inicio | Estado del documento, acción principal y atajos | `/api/documentos`, `/api/analisis-completos/{id}` |
+| Documentos | Subir PDF, Word (.docx), Excel (.xlsx) o CSV con progreso; activar; eliminar | `/api/subir-informe/`, `/api/progreso/{id}`, `DELETE /api/documentos/{id}` |
+| Análisis | Hallazgos, señales y chat con los 14 agentes (streaming, sello de verificación, fuentes, 👍/👎, preguntas guía) | `/api/consultar-stream/`, `/api/verificar/`, `/api/ruta-preguntas/{id}/{agente}`, `/api/valoraciones` |
+| Preparar mi reunión | Preguntas probables del directorio con respuesta sugerida revisada | `/api/preparar-reunion/{id}`, `…/respuestas` |
+| Informe IA | Elegir contenidos y descargar el PDF | `/api/informe/` |
+| Dashboard | Gráficos, semáforo, señales, plan de acción, Excel y **comparar con otro documento cargado** | `/api/dashboard/…`, `/api/dashboard-comparar/{a}/{b}` |
+| Memoria Anual | Borrador en un paso (PDF), capítulos NCG 461 y perfil de tono | `/api/memoria/…` |
+| Indicadores | KPI/KRI sugeridos y propios, PDF | `/api/indicadores/…` |
+| Aprendizaje de los agentes | Valoraciones y lecciones: aprobar, rechazar, probar, revertir | `/api/valoraciones/resumen`, `/api/lecciones…` |
+| Asistente (botón flotante) | Preguntar al documento y ayuda de la app | `/api/consultar/`, `/api/guia/preguntar` |
+| Ajustes | Cuenta (nombre, contraseña, cerrar sesión), **seguridad (huella)**, tema y tamaño de letra | Supabase Auth |
 
-**Análisis sin cortes:** el documento se lee completo (PDF con tablas detectadas por `pdfplumber`, Word en orden con sus tablas, Excel por hojas con encabezados y CSV). Cada tabla se guarda en Markdown con su título y nunca se mezcla con el texto. Si lo relevante no cabe en un llamado, se analiza por partes con solape y se combina. Los límites (`CONTEXTO_MAX_CHARS`, `MAX_TOKENS_GRUPO`, `ANALISIS_MAX_PARTES`, `MAX_TOKENS_CHAT`) se ajustan solos según el proveedor y se pueden cambiar por variable. Si una respuesta se corta por límite, el registro muestra `finish=length` o `MAX_TOKENS`. Los documentos subidos antes de este cambio hay que volver a subirlos.
+El chat, los ítems del informe, el plan de acción y los indicadores propios se guardan en el teléfono, separados por cuenta.
 
-**Respuestas más precisas (migración v10):**
-- **Búsqueda mixta:** el chat, el verificador y Preparar mi reunión combinan la búsqueda por significado con una búsqueda por palabras exactas (cifras, años, siglas, nombres; sin importar tildes). Funciona también con los documentos ya subidos.
-- **Tablas completas:** al subir un documento, cada tabla se guarda entera en `document_tablas`. Si la búsqueda encuentra un trozo de una tabla, la IA recibe la tabla completa con su título y encabezado (hasta `MAX_CHARS_TABLA_COMPLETA`: 12.000 caracteres con Gemini, 4.000 con Groq). El verificador le da hasta `VERIFICADOR_MAX_CHARS_TABLA` (6.000) sin pasar su total de siempre. Para los documentos ya subidos hay que volver a subirlos.
+## 6. Autenticación
 
-### 3.2 Verificación de respuestas
-Cada respuesta del chat y cada señal alta o crítica del análisis pasa por tres capas:
-1. **Código** (sin IA): cada cifra, porcentaje, variación, página, cita y plazo se busca en el documento.
-2. **Verificador**: otro modelo (si Gemini redactó, revisa Groq; si Groq redactó, revisa NVIDIA) revisa afirmación por afirmación: cifras, evidencia y período.
-3. **Corrección**: si algo no está respaldado, el redactor corrige una vez y se guarda el texto original.
+- **Correo y contraseña con Supabase Auth.** El registro pide nombre, RUT, correo y contraseña; la empresa, su RUT
+  y el cargo se completan solos y no se pueden editar. La cuenta queda activa después de **confirmar el correo**.
+  La recuperación de contraseña se hace con un enlace al correo.
+- **La empresa de la cuenta** está en `app_metadata.rut_empresa`, que la persona no puede editar (la copia un
+  trigger al crear la cuenta) y debe estar activa en `empresas_autorizadas`.
+- **Cada petición** al backend lleva el token de la sesión (`Authorization: Bearer`). Sin token, con un token
+  vencido o con el correo sin confirmar, el backend responde 401 o 403 y la app vuelve al login.
+- **Huella, rostro o bloqueo del teléfono (opcional).** Se activa en *Ajustes → Seguridad* después de iniciar sesión, y
+  hay que confirmarla una vez para activarla.
+  - **Cuándo se pide:** al abrir la app con una sesión guardada y al volver después de 5 minutos en segundo plano.
+    No se pide justo después de entrar con la contraseña ni al cambiar de pantalla.
+  - **Si falla:** se puede reintentar o entrar con el correo y la contraseña (se cierra la sesión).
+  - **Teléfono sin huella:** acepta el PIN o patrón del teléfono. Si el teléfono no tiene ningún bloqueo de
+    pantalla, la opción no se puede activar; y si se quitó después de activarla, la app pide la contraseña y apaga la opción.
+  - **Qué guarda:** nada sensible. No guarda contraseñas, PIN ni datos biométricos; el sistema operativo
+    verifica a la persona y la app solo recuerda si la opción está activa en esa cuenta.
+  - No existe en la versión web.
 
-El resultado es un sello: **Verificada**, **Con reservas** o **No verificable**. Las señales contradichas bajan a severidad baja (se conserva la original) y no entran a los resúmenes.
+## 7. Seguridad
 
-| Variable (opcional) | Por defecto | Para qué |
-|---|---|---|
-| `VERIFICAR_CHAT` | `1` | `0` desactiva la verificación del chat |
-| `VERIFICAR_ANALISIS` | `1` | `0` desactiva la revisión de señales del análisis |
-| `VERIFICADOR_PROVEEDOR` | `auto` | `auto` usa el proveedor distinto al que redactó; o `gemini` / `groq` / `nvidia` |
-| `VERIFICADOR_SUBAGENTES` | `unificado` | `separado` revisa cifras, evidencia y período en tres llamadas (más preciso, más lento) |
+- **Sesión obligatoria:** todas las rutas `/api/*` exigen el token. Solo `/` (el ping) queda abierta.
+- **Separación entre empresas:** cada documento guarda su empresa (`documentos.empresa_rut`).
+  - El middleware de `seguridad.py` revisa todo documento mencionado en la ruta, la consulta o el cuerpo.
+    Si es de otra empresa, responde 404 "no encontrado".
+  - Los listados solo muestran los documentos propios.
+- **Tablas cerradas (RLS):** `base_de_datos.sql` crea políticas abiertas (`using (true)`) para instalar desde cero.
+  `migracion_v8_seguridad.sql` las **elimina** y quita los permisos de `anon` y `authenticated`, de modo que solo el
+  backend (`service_role`) accede a las tablas. Las tablas nuevas (`document_tablas`, `auditoria_accesos`) nacen cerradas.
+- **Auditoría de accesos** (`migracion_v11_auditoria.sql`, tabla `auditoria_accesos`):
+  - **Qué se registra:** cada acceso a un documento: usuario, empresa, documento, acción (ver, consultar, subir,
+    descargar, analizar, eliminar…), método, ruta, resultado (permitido / denegado / error), código HTTP y fecha.
+    Incluye los rechazos por otra empresa y los intentos sin sesión.
+  - **Qué no se registra:** tokens, contraseñas, preguntas ni contenido. Tampoco el sondeo del avance
+    (`/api/progreso`) ni las imágenes de cada página del visor. Un mismo acceso repetido dentro de 60 segundos
+    se guarda una vez.
+  - **Nadie puede modificar los registros:** solo el backend inserta y lee, y un trigger impide modificar, borrar o
+    vaciar el registro, incluso con la clave de servicio.
+  - **Consulta:** `GET /api/auditoria?document_id=…&limite=50` devuelve solo los registros de la empresa de quien consulta.
+- **CORS** (`main.py`): solo los dominios de `CORS_ORIGINS` y, para desarrollo, `localhost`/`127.0.0.1` en cualquier puerto
+  (`CORS_PERMITIR_LOCALHOST=0` lo apaga). No permite credenciales (la sesión va en el encabezado, no en cookies),
+  solo admite GET, POST, PUT, PATCH y DELETE, y solo los encabezados `Authorization` y `Content-Type`.
+  La app de Android no envía `Origin` y la versión web de Docker llega por nginx en el mismo dominio, así que ninguna
+  de las dos depende de CORS.
+- **Secretos:** la clave de servicio y las llaves de IA solo viven en el servidor. La app lleva únicamente la clave
+  *publishable* de Supabase. El respaldo automático de Android está desactivado (`allowBackup=false`).
+- **Mensajes:** la app nunca muestra excepciones, URLs ni nombres de modelos. El detalle queda en los registros del backend.
 
-Si el otro proveedor no está disponible (sin llave o sin respuesta), revisa el mismo modelo que redactó y el detalle del sello lo avisa.
+## 8. IA y análisis
 
-### 3.3 Aprendizaje y tono
-- **Valoraciones y lecciones**: con 3 o más 👎 de un agente se pueden generar lecciones. Cada lección queda *pendiente* hasta que la apruebas; antes puedes **probarla** (compara respuestas con y sin la lección usando la capa 1). Máximo 5 activas por agente; se pueden revertir. Las lecciones no pueden contener cifras ni copiar respuestas.
-- **Perfil de tono**: el Redactor lee memorias anteriores ya subidas y propone un perfil (persona, formalidad, largo, vocabulario, cómo presenta las cifras y los cierres). Lo editas y apruebas; desde ahí los borradores de capítulos lo usan. Cada borrador avisa si trae cifras de otro año.
+### 8.1 Proveedor
+Los 14 agentes, el chat y el verificador pasan por `ia_config.py`. Gemini es el proveedor principal si existe
+`GEMINI_API_KEY`; si no, se usa Groq. NVIDIA es obligatoria para los embeddings.
 
-### 3.4 Pruebas del verificador
+### 8.2 Análisis completo
+- **Lectura del documento completo:**
+  - PDF, con las tablas detectadas por `pdfplumber`.
+  - Word (.docx), en orden y con sus tablas.
+  - Excel, por hojas y con encabezados.
+  - CSV.
+  - Los formatos antiguos `.doc`/`.xls` no se aceptan; la app pide guardarlos como `.docx`/`.xlsx`.
+- **Tablas:** cada tabla se guarda en Markdown con su título y nunca se mezcla con el texto.
+  También se guarda completa (v10), así que el chat y el verificador la reciben entera aunque la búsqueda haya encontrado solo un trozo.
+- **Búsqueda mixta (v10):** combina la búsqueda por significado con una por palabras exactas (cifras, años, siglas), sin importar tildes.
+- **Documentos largos:** si lo relevante no cabe en un llamado, se analiza por partes con solape y después se combina.
+- **Respuestas cortadas:** si una respuesta se corta por límite, el registro muestra `finish=length` o `MAX_TOKENS`.
+- **Documentos antiguos:** los subidos antes de la extracción completa y de la v10 hay que volver a subirlos.
+
+### 8.3 Verificación de respuestas
+Cada respuesta del chat y cada señal alta o crítica pasa por tres capas:
+1. **Código, sin IA:** busca cada cifra, página y cita en el documento.
+2. **Otro modelo:** si Gemini redactó, revisa Groq; si Groq redactó, revisa NVIDIA.
+3. **Corrección:** el texto se corrige una vez si algo no está respaldado, y se conserva el original.
+
+El resultado es un sello: **Verificada**, **Con reservas** o **No verificable**.
+Variables: `VERIFICAR_CHAT`, `VERIFICAR_ANALISIS`, `VERIFICADOR_PROVEEDOR` (`auto`) y `VERIFICADOR_SUBAGENTES` (`unificado` / `separado`).
+
+### 8.4 Aprendizaje y tono
+- **Lecciones:** con 3 o más 👎 de un agente se pueden generar lecciones. Cada lección queda pendiente hasta que se
+  aprueba, se puede probar antes y se puede revertir. Hay un máximo de 5 activas por agente.
+- **Perfil de tono:** el perfil de tono de la memoria se aprende de memorias anteriores y se aprueba antes de usarlo.
+- **Si faltan las tablas:** si `valoraciones`, `lecciones` o `perfiles_tono` no existen, se guardan en
+  `backend/datos_locales/`, que en Render se borra en cada despliegue.
+
+## 9. Pruebas
+
+Ninguna necesita llaves ni red: Supabase, la IA y el sistema operativo son simulados.
+
 ```bash
 cd backend
-python pruebas/evaluar.py                      # capa 1 sobre 36 respuestas correctas y 15 errores sembrados
-python pruebas/evaluar.py --con-ia             # agrega la capa 2 (necesita llaves)
-python pruebas/evaluar.py --linea-base --api https://tu-backend --doc csav2024=ID-del-documento
+python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda test_auditoria test_cors -v
+cd ../app
+flutter analyze
+flutter test
 ```
-Los resultados quedan en `backend/pruebas/resultados/`. La revisión de los agentes está en `docs/auditoria_agentes.md`.
 
-## 4. Publicar (el "Vercel" de cada parte)
-
-Vercel solo aloja sitios web. Una app móvil necesita **dos cosas**: un lugar donde el backend esté en internet y una forma de entregar el instalador.
-
-### 4.1 Backend en internet → Render (recomendado)
-La app instalada en un teléfono no puede usar `localhost`: necesita el backend publicado.
-**Render** funciona como Vercel pero para contenedores Docker: conectas GitHub y publica solo.
-
-1. Sube esta carpeta a GitHub (sin `backend/.env`).
-2. render.com → **New → Blueprint** → elige el repositorio. Usa el `render.yaml` incluido.
-3. Queda en una dirección como `https://directa-backend.onrender.com`.
-4. Compila la app con esa dirección: `flutter build apk --release --dart-define=API_BASE_URL=https://directa-backend.onrender.com` (Codemagic ya lo hace con `codemagic.yaml`).
-
-Plan gratuito: 750 horas al mes; el servicio se "duerme" tras 15 minutos sin uso y tarda cerca de 1 minuto en despertar (abre la dirección un rato antes de presentar). Completa las llaves en Render → tu servicio → **Environment** (las mismas de `backend/.env.example`).
-
-### 4.2 Instalador de la app → Codemagic + Firebase App Distribution
-| Plataforma | Para qué | Costo |
+| Archivo | Pruebas | Qué cubre |
 |---|---|---|
-| **Codemagic** | Compila el APK (y el iOS) en la nube desde GitHub en cada push. Es lo más parecido a Vercel para apps. Ya está el `codemagic.yaml`. | Gratis: 500 min/mes en macOS M2, 1 compilación a la vez |
-| **Firebase App Distribution** | Reparte el APK a testers (profesor, cliente) por correo; instalan con un enlace. | Gratis |
-| **BetaDrop / Diawi** | Subes el APK y te da un enlace de descarga al instante. | Planes gratis con límites (enlaces que vencen, pocos testers) |
-| **Appetize.io** | Corre la app en el navegador (emulador online), útil para una presentación. | Gratis: 30 min/mes |
-| **Google Play (prueba interna)** / **TestFlight** | Publicación oficial en las tiendas. | Play: pago único · Apple: suscripción anual |
+| `backend/test_seguridad.py` | 21 | Sesión obligatoria, separación entre empresas, documentos con dueño |
+| `backend/test_ia_gemini.py` | 10 | Proveedor Gemini, selector `AI_PROVIDER`, límites y respuestas cortadas |
+| `backend/test_analisis_documentos.py` | 19 | Extracción de PDF, Word, Excel y CSV con tablas; análisis por partes |
+| `backend/test_tablas_y_busqueda.py` | 12 | Tablas completas y búsqueda mixta (v10) |
+| `backend/test_auditoria.py` | 14 | Acceso permitido, denegado, sin sesión, error, campos guardados y separación entre empresas en `/api/auditoria` |
+| `backend/test_cors.py` | 7 | Origen permitido y no permitido, preflight con `Authorization`, configuración de producción |
+| `app/test/app_test.dart` | 21 | Recorrido de todas las pantallas en celulares de 360 y 430 de ancho con letra al 130 %, login y registro con teclado, mensajes amigables, huella (activar, desactivar, reabrir, fallo, teléfono sin bloqueo, volver tras 5 minutos) |
 
-Recomendación: **Render** para el backend, **Codemagic** para compilar y **Firebase App Distribution** para entregar el APK.
+Las migraciones v10 y v11 se probaron en un Postgres de Supabase local (`supabase/postgres` en Docker).
+Esa prueba no reemplaza correrlas en el proyecto real.
 
-## 5. Notas importantes
+## 10. Despliegue
 
-- **Seguridad**: el backend del MVP no tiene login, CORS está abierto y las políticas de Supabase son `using (true)`. Sirve para demostrar, no para datos reales en internet. Si alguna llave quedó expuesta en un `.env` compartido, cámbiala.
-- El servidor necesita las variables de `backend/.env.example`.
-- **Páginas web**: las páginas del MVP muestran el sello de verificación en el chat; las funciones nuevas (preparar reunión, valoraciones, lecciones, perfil de tono, borrador PDF) están solo en la app.
-- **Archivos de las páginas web**: los estilos van en `backend/web/css/` y la lógica en `backend/web/js/`; el HTML solo tiene la estructura. Si cambias un `.css` o `.js`, cambia también el número `?v=` de su `<link>` o `<script>` en el HTML (cualquier valor nuevo) para que el navegador no use la versión anterior guardada.
+1. **Backend en Render:** *New → Blueprint* con `render.yaml`. Completa las variables de 4.1 en *Environment*.
+   - El plan gratuito se "duerme" tras 15 minutos sin uso y tarda cerca de un minuto en despertar.
+2. **Base de datos:** corre las migraciones que falten, en el orden de 4.2.
+3. **APK:**
+   - **Local:** compila como en 4.5.
+   - **Con Codemagic:** usa `codemagic.yaml`. Antes, en Codemagic → *Environment variables*, crea `SUPABASE_PUBLIC_URL` y
+     `SUPABASE_PUBLIC_KEY`. Sin ellas, la app abre con el aviso "Falta configurar…".
+4. **Entrega a testers:** Firebase App Distribution, o un enlace de descarga directa del APK.
+
+## 11. Limitaciones y pendientes
+
+Quedan fuera de la entrega del 2 de diciembre de 2026, a propósito:
+
+- Cifrado de extremo a extremo de los documentos.
+- Una base de datos independiente por cliente. Hoy hay una sola base, separada por empresa en el backend.
+- Agente Competitivo con investigación de fuentes públicas. La pantalla "Comparar con competencia" está **oculta**
+  porque su botón no tenía función. La comparación entre documentos cargados sigue en *Dashboard → Comparar*
+  (modo "Competencia"), que aclara que no consulta fuentes externas.
+- Preguntas durante y después de las sesiones del directorio, y seguimiento completo de compromisos.
+- Monitoreo externo (Sentry u otro).
+- Pruebas de punta a punta con Playwright.
+- Rediseño de los 14 agentes y cambio de íconos (Material Icons → Lucide).
+
+Otras limitaciones conocidas:
+
+- **Huella:** se probó con un autenticador simulado; falta probarla en teléfonos reales (Android con y sin huella).
+- **Auditoría:** no tiene pantalla en la app (se consulta con `GET /api/auditoria` o en Supabase), y cualquier cuenta de la empresa
+  puede leer el registro de su empresa porque aún no hay roles.
+- **CORS:** si se publica la versión web en un dominio propio, hay que agregarlo en `CORS_ORIGINS`.
+- **Gemini:** se probó con respuestas simuladas, falta una prueba con la llave real. El costo depende del tamaño del documento.
+- **Páginas web del MVP:** `/dashboard.html`, `/memoria.html` e `/indicadores.html` no se incluyen en esta versión;
+  esas rutas responden 404 porque falta la carpeta `backend/web/`. Se usa la app.
+- **Evaluador del verificador:** `backend/pruebas/evaluar.py` no se incluye en esta versión.
+- **Lo que se guarda en el teléfono** (chat, plan de acción, indicadores propios) no se sincroniza entre equipos.
+- **La insignia "RUT válido"** solo comprueba el dígito verificador.

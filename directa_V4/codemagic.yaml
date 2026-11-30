@@ -8,15 +8,21 @@ workflows:
     environment:
       flutter: stable
       vars:
-        # Dirección del backend que usará la app por defecto (también se puede cambiar dentro de la app)
-        API_BASE_URL: https://directa-backend.onrender.com
+        # Dirección del backend (la misma de app/lib/core/config.dart y docker-compose.yml).
+        API_BASE_URL: https://capstone005d-grupo-5.onrender.com
+        # SUPABASE_PUBLIC_URL y SUPABASE_PUBLIC_KEY (clave publishable) se crean en Codemagic →
+        # Environment variables; sin ellas la app abre con "Falta configurar SUPABASE_PUBLIC_URL…".
     scripts:
       - name: Dependencias
         script: cd app && flutter pub get
       - name: Pruebas
         script: cd app && flutter test
       - name: Compilar APK
-        script: cd app && flutter build apk --release --dart-define=API_BASE_URL=$API_BASE_URL
+        script: >-
+          cd app && flutter build apk --release
+          --dart-define=API_BASE_URL=$API_BASE_URL
+          --dart-define=SUPABASE_PUBLIC_URL=$SUPABASE_PUBLIC_URL
+          --dart-define=SUPABASE_PUBLIC_KEY=$SUPABASE_PUBLIC_KEY
     artifacts:
       - app/build/app/outputs/flutter-apk/*.apk
     publishing:
