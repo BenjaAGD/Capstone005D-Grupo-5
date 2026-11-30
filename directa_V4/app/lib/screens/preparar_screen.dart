@@ -224,7 +224,8 @@ class _PrepararScreenState extends State<PrepararScreen> {
         SevPill(normSev(it['severidad'])),
         const SizedBox(width: 9),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(st.nombreAgente('${it['agente']}'), style: TextStyle(fontSize: Fs.sm, color: c.text3)),
+          Text('${st.nombreAgente('${it['agente']}')}${it['relacion'] == 'area' ? ' · riesgo del área' : ''}',
+              style: TextStyle(fontSize: Fs.sm, color: c.text3)),
           const SizedBox(height: 4),
           Text('${it['pregunta'] ?? ''}', maxLines: 3, overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: Fs.body, fontWeight: FontWeight.w600, height: 1.35)),
@@ -254,6 +255,11 @@ class _PrepararScreenState extends State<PrepararScreen> {
       const PageHead(title: 'Respuesta sugerida', subtitle: 'Revisa la fuente y confirma los datos antes de usarla.'),
       Row(children: [SevPill(normSev(it['severidad'])), const SizedBox(width: 8),
         Expanded(child: Text(st.nombreAgente('${it['agente']}'), style: TextStyle(fontSize: Fs.sm, color: c.text3)))]),
+      if ('${it['motivo'] ?? ''}'.trim().isNotEmpty) ...[
+        const SizedBox(height: 4),
+        Text('${it['relacion'] == 'area' ? 'Riesgo más alto del área' : 'Relacionada con la señal'}: ${it['motivo']}',
+            style: TextStyle(fontSize: Fs.sm, color: c.text2, height: 1.35)),
+      ],
       const SizedBox(height: 10),
       GgCard(padding: const EdgeInsets.all(13), child: Text('${it['pregunta'] ?? ''}',
         style: const TextStyle(fontSize: Fs.lg, fontWeight: FontWeight.w700, height: 1.4))),

@@ -13,6 +13,11 @@ import uuid
 from datetime import datetime, timezone
 
 CARPETA_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "datos_locales")
+
+# Tablas con datos de cada empresa y la columna que guarda la empresa (migracion_v12). La empresa sale
+# SIEMPRE de la sesión (seguridad.EMPRESA_ACTUAL), nunca de lo que envía la app.
+COLUMNA_EMPRESA = {"valoraciones": "empresa_rut", "lecciones": "empresa_rut", "perfiles_tono": "empresa"}
+_COLUMNA_OK = {}         # tabla -> (momento, True/False)
 _LOCK = threading.RLock()
 _DETECCION = {}          # tabla -> (momento, "supabase" | "local", error)
 TTL_DETECCION = 300
@@ -46,12 +51,51 @@ def _escribir_local(tabla, filas):
     os.replace(tmp, _ruta(tabla))
 
 
+def _empresa_actual():
+    try:
+        import seguridad
+        return seguridad.EMPRESA_ACTUAL.get()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class Tabla:
-    """Operaciones mínimas: insertar, listar con filtros de igualdad, obtener, actualizar y borrar por id."""
+    """Operaciones mínimas: insertar, listar con filtros de igualdad, obtener, actualizar y borrar por id.
+
+    En las tablas de COLUMNA_EMPRESA cada operación queda limitada a la empresa de la sesión: al insertar
+    se guarda la empresa y al leer, actualizar o borrar solo se ven sus filas. Sin empresa en la sesión
+    no se ve nada (falla cerrado)."""
 
     def __init__(self, get_sb, nombre):
         self.get_sb = get_sb
         self.nombre = nombre
+        self.columna_empresa = COLUMNA_EMPRESA.get(nombre)
+
+    def _columna_disponible(self):
+        """True si la columna de empresa existe (en Supabase, después de migracion_v12; local, siempre)."""
+        if not self.columna_empresa:
+            return False
+        sb = self._sb()
+        if sb is None:
+            return True
+        hit = _COLUMNA_OK.get(self.nombre)
+        if hit and time.time() - hit[0] < TTL_DETECCION:
+            return hit[1]
+        ok = True
+        try:
+            sb.table(self.nombre).select(self.columna_empresa).limit(1).execute()
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print(f"[PERSISTENCIA] {self.nombre} no tiene la columna {self.columna_empresa} ({str(e)[:120]}): "
+                  "corre migracion_v12_empresa_y_compromisos.sql para separar estos datos por empresa.", flush=True)
+        _COLUMNA_OK[self.nombre] = (time.time(), ok)
+        return ok
+
+    def _filtro_empresa(self):
+        """None: sin filtro (tabla común o columna aún no creada). "" : sin empresa en la sesión. Si no, el RUT."""
+        if not self._columna_disponible():
+            return None
+        return _empresa_actual() or ""
 
     # -- dónde se guarda
     def destino(self, forzar=False):
@@ -75,6 +119,9 @@ class Tabla:
     # -- operaciones
     def insertar(self, fila):
         fila = dict(fila)
+        empresa = self._filtro_empresa()
+        if empresa is not None:
+            fila[self.columna_empresa] = empresa or None
         fila.setdefault("id", str(uuid.uuid4()))
         fila.setdefault("creado_en", ahora_iso())
         sb = self._sb()
@@ -91,6 +138,11 @@ class Tabla:
         return fila
 
     def listar(self, limite=1000, orden="creado_en", desc=True, **iguales):
+        empresa = self._filtro_empresa()
+        if empresa == "":
+            return []
+        if empresa is not None:
+            iguales[self.columna_empresa] = empresa  # reemplaza cualquier empresa que venga de la app
         sb = self._sb()
         if sb is not None:
             try:
@@ -113,6 +165,11 @@ class Tabla:
         return filas[0] if filas else None
 
     def actualizar(self, id_, cambios):
+        cambios = dict(cambios)
+        if self.columna_empresa:
+            cambios.pop(self.columna_empresa, None)  # la empresa de una fila no se cambia
+            if self._filtro_empresa() is not None and self.obtener(id_) is None:
+                return None  # no existe o es de otra empresa
         sb = self._sb()
         if sb is not None:
             try:
@@ -131,6 +188,8 @@ class Tabla:
         return out
 
     def borrar(self, id_):
+        if self._filtro_empresa() is not None and self.obtener(id_) is None:
+            return False  # no existe o es de otra empresa
         sb = self._sb()
         if sb is not None:
             try:

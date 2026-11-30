@@ -4,7 +4,7 @@ App para que el Gerente General prepare el directorio con sus documentos (memori
 financieros, informes): **14 agentes de IA** analizan el documento, un **verificador** revisa las
 respuestas contra el texto y la app arma dashboard, informe, indicadores y borrador de memoria.
 
-Este README describe lo que está en el repositorio y se comprobó con pruebas. Lo que falta está en
+Este README describe lo que está en el repositorio y se comprobó con pruebas. La matriz de cumplimiento está en [`docs/matriz_cumplimiento.md`](docs/matriz_cumplimiento.md). Lo que falta está en
 [11. Limitaciones y pendientes](#11-limitaciones-y-pendientes).
 
 ## 1. Arquitectura
@@ -110,9 +110,10 @@ No dejes líneas vacías como `GEMINI_MODEL=`: si no usas una variable, bórrala
 | `migracion_v9_perfiles.sql` | Perfiles con RUT único |
 | `migracion_v10_tablas_y_busqueda.sql` | Tablas completas (`document_tablas`) y búsqueda por palabras exactas |
 | `migracion_v11_auditoria.sql` | Registro de accesos a documentos (`auditoria_accesos`) |
+| `migracion_v12_empresa_y_compromisos.sql` | Valoraciones, lecciones y perfil de tono **separados por empresa**, y plan de acción compartido (`plan_acciones`) |
 
 Cada migración termina con consultas de revisión. Por ejemplo, la v8 debe mostrar 0 políticas abiertas.
-Sin la v10 o la v11, el backend sigue funcionando y solo lo avisa en el registro.
+Sin la v10, la v11 o la v12, el backend sigue funcionando y lo avisa en el registro. **Sin la v12, el aprendizaje y el perfil de tono no quedan separados por empresa**, así que es la más importante si hay más de una empresa.
 
 ### 4.3 Con Docker (backend + versión web)
 
@@ -165,14 +166,18 @@ El APK queda firmado con la llave de pruebas de Flutter: sirve para testers, no 
 | Análisis | Hallazgos, señales y chat con los 14 agentes (streaming, sello de verificación, fuentes, 👍/👎, preguntas guía) | `/api/consultar-stream/`, `/api/verificar/`, `/api/ruta-preguntas/{id}/{agente}`, `/api/valoraciones` |
 | Preparar mi reunión | Preguntas probables del directorio con respuesta sugerida revisada | `/api/preparar-reunion/{id}`, `…/respuestas` |
 | Informe IA | Elegir contenidos y descargar el PDF | `/api/informe/` |
-| Dashboard | Gráficos, semáforo, señales, plan de acción, Excel y **comparar con otro documento cargado** | `/api/dashboard/…`, `/api/dashboard-comparar/{a}/{b}` |
+| Dashboard | Gráficos, semáforo, señales, Excel, **comparar con otro documento cargado** y **plan de acción** (responsable, fecha límite y estado Pendiente / En curso / Completada / Vencida, compartido por la empresa) | `/api/dashboard/…`, `/api/dashboard/{id}/acciones`, `/api/dashboard-comparar/{a}/{b}` |
 | Memoria Anual | Borrador en un paso (PDF), capítulos NCG 461 y perfil de tono | `/api/memoria/…` |
 | Indicadores | KPI/KRI sugeridos y propios, PDF | `/api/indicadores/…` |
 | Aprendizaje de los agentes | Valoraciones y lecciones: aprobar, rechazar, probar, revertir | `/api/valoraciones/resumen`, `/api/lecciones…` |
 | Asistente (botón flotante) | Preguntar al documento y ayuda de la app | `/api/consultar/`, `/api/guia/preguntar` |
 | Ajustes | Cuenta (nombre, contraseña, cerrar sesión), **seguridad (huella)**, tema y tamaño de letra | Supabase Auth |
 
-El chat, los ítems del informe, el plan de acción y los indicadores propios se guardan en el teléfono, separados por cuenta.
+El chat, los ítems del informe y los indicadores propios se guardan en el teléfono, separados por cuenta. El plan de acción se guarda para la empresa (v12) y, sin conexión, en el teléfono.
+
+**Riesgos de cada señal:** severidad (crítica, alta, media, baja), **plazo** (inmediato, corto, mediano) solo si el documento indica una fecha o un término explícito, con la frase y la página, y **urgencia**, que el código calcula con una regla fija: severidad × plazo (crítica o alta e inmediato → inmediata; crítica o alta y corto → alta; media y corto → moderada; …). Sin plazo explícito, ambos dicen "No determinado": no se inventan.
+
+**Notificaciones (Android):** progreso de la carga y el análisis, y al terminar una **alerta de riesgos** ("Análisis completado: Informe Q3. Se detectaron 3 señales críticas y 2 altas que requieren revisión."), una sola vez por documento y solo si hay señales críticas o altas. Tocarla abre los hallazgos del análisis. Se envían mientras la app está abierta o en segundo plano (no hay notificaciones push desde el servidor).
 
 ## 6. Autenticación
 
@@ -222,6 +227,20 @@ El chat, los ítems del informe, el plan de acción y los indicadores propios se
 - **Secretos:** la clave de servicio y las llaves de IA solo viven en el servidor. La app lleva únicamente la clave
   *publishable* de Supabase. El respaldo automático de Android está desactivado (`allowBackup=false`).
 - **Mensajes:** la app nunca muestra excepciones, URLs ni nombres de modelos. El detalle queda en los registros del backend.
+- **Aprendizaje y tono por empresa (v12):** las valoraciones 👍/👎, las lecciones y el perfil de tono se guardan con la empresa de la sesión y solo se leen, aplican o modifican dentro de ella; la empresa que envíe la app se ignora (`persistencia.Tabla`). Las listas de documentos en JSON (`"documentos": [...]`) también se revisan contra la empresa.
+
+### 7.1 Protección de los documentos
+
+| Tipo | Estado | Detalle |
+|---|---|---|
+| **Cifrado en tránsito** | Sí | La app habla con el backend por HTTPS (Render emite y renueva certificados TLS para `onrender.com` y dominios propios). El APK de producción no permite HTTP (`usesCleartextTraffic="false"`; solo en desarrollo se permite para el backend local). Backend → Supabase y backend → proveedores de IA también por HTTPS. |
+| **Cifrado en reposo** | Según el proveedor | Supabase declara en su documentación de seguridad y en su DPA que la base de datos, los discos y los respaldos se cifran con AES-256 y que el tránsito usa TLS 1.2. No se puede verificar desde el código. |
+| **Cifrado de extremo a extremo** | **No** | El backend y la IA necesitan leer el texto para analizarlo. Cifrarlo de extremo a extremo impediría el análisis, así que no se implementa. |
+
+- **PDF originales:** en el bucket privado `documentos` de Supabase Storage (no hay enlaces públicos). Solo el backend los descarga, después de comprobar que el documento es de la empresa. No se borran: el visor de PDF los necesita.
+- **Archivos temporales:** el backend guarda el archivo subido mientras lo procesa y lo borra al terminar, también si falla.
+- **Proveedores de IA:** el texto de los fragmentos se envía a Gemini, Groq o NVIDIA para analizarlo. Aplican sus condiciones de uso.
+- **Registros (logs):** no guardan tokens, contraseñas, preguntas ni contenido. Cada respuesta lleva `X-Request-ID` y los errores 5xx quedan en los logs de Render con ese id, la ruta (sin la consulta) y la duración (`registro.py`). No hay monitoreo externo (Sentry u otro).
 
 ## 8. IA y análisis
 
@@ -265,7 +284,7 @@ Ninguna necesita llaves ni red: Supabase, la IA y el sistema operativo son simul
 
 ```bash
 cd backend
-python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda test_auditoria test_cors -v
+python -m unittest test_seguridad test_ia_gemini test_analisis_documentos test_tablas_y_busqueda test_auditoria test_cors test_aislamiento test_preparar test_riesgos test_compromisos test_registro -v
 cd ../app
 flutter analyze
 flutter test
@@ -279,7 +298,12 @@ flutter test
 | `backend/test_tablas_y_busqueda.py` | 12 | Tablas completas y búsqueda mixta (v10) |
 | `backend/test_auditoria.py` | 14 | Acceso permitido, denegado, sin sesión, error, campos guardados y separación entre empresas en `/api/auditoria` |
 | `backend/test_cors.py` | 7 | Origen permitido y no permitido, preflight con `Authorization`, configuración de producción |
-| `app/test/app_test.dart` | 21 | Recorrido de todas las pantallas en celulares de 360 y 430 de ancho con letra al 130 %, login y registro con teclado, mensajes amigables, huella (activar, desactivar, reabrir, fallo, teléfono sin bloqueo, volver tras 5 minutos) |
+| `backend/test_aislamiento.py` | 11 | Valoraciones, lecciones y perfil de tono por empresa; la empresa enviada por la app no sirve; listas JSON de documentos |
+| `backend/test_preparar.py` | 8 | Respuestas sugeridas (claves cortas, reintento, varios lotes) y severidad de cada pregunta |
+| `backend/test_riesgos.py` | 4 | Plazo solo con evidencia y urgencia por regla |
+| `backend/test_compromisos.py` | 6 | Plan de acción por empresa, validaciones y funcionamiento sin la v12 |
+| `backend/test_registro.py` | 5 | `X-Request-ID` y registro de errores sin datos sensibles |
+| `app/test/app_test.dart` | 26 | Recorrido de todas las pantallas en celulares de 360 y 430 de ancho con letra al 130 %, login y registro con teclado, mensajes amigables, huella (activar, desactivar, reabrir, fallo, teléfono sin bloqueo, volver tras 5 minutos) |
 
 Las migraciones v10 y v11 se probaron en un Postgres de Supabase local (`supabase/postgres` en Docker).
 Esa prueba no reemplaza correrlas en el proyecto real.
@@ -311,7 +335,11 @@ Quedan fuera de la entrega del 2 de diciembre de 2026, a propósito:
 
 Otras limitaciones conocidas:
 
-- **Huella:** se probó con un autenticador simulado; falta probarla en teléfonos reales (Android con y sin huella).
+- **Huella y notificaciones:** se probaron con el sistema operativo simulado; falta probarlas en teléfonos reales.
+- **Competencia:** para conectar la pantalla falta clasificar cada documento como interno o fuente pública, guardarlos en un espacio aparte y el agente competitivo que lea fuentes públicas.
+- **Calidad por agente:** ver `docs/calidad_agentes.md`; no hay una evaluación individual con los modelos reales.
+- **Sistema visual:** documentado en `docs/sistema_visual.md` (tokens y componentes reales); no hay un design system formal ni íconos Lucide.
+- **Separación por empresa:** es lógica (una sola base, filtrada por el backend y cerrada con RLS), no una base por cliente.
 - **Auditoría:** no tiene pantalla en la app (se consulta con `GET /api/auditoria` o en Supabase), y cualquier cuenta de la empresa
   puede leer el registro de su empresa porque aún no hay roles.
 - **CORS:** si se publica la versión web en un dominio propio, hay que agregarlo en `CORS_ORIGINS`.

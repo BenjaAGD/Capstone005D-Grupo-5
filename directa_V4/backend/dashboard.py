@@ -1,7 +1,7 @@
 
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 from ia_config import llamar_llm_chat
@@ -629,6 +629,63 @@ def crear_router(get_supabase):
         except Exception as e:
             print(f"[DASHBOARD] Error sugiriendo responsable: {e}", flush=True)
             return JSONResponse({"ok": False, "error": "No se pudo generar la sugerencia con IA"}, status_code=502)
+
+    # ---------------------------------------------------------- plan de acción compartido (migracion_v12)
+    ESTADOS_PLAN = ("pendiente", "curso", "hecho")
+
+    def _sesion():
+        import seguridad
+        return seguridad.EMPRESA_ACTUAL.get(), seguridad.USUARIO_ACTUAL.get()
+
+    @router.get("/api/dashboard/{document_id}/acciones")
+    def api_acciones(document_id: str):
+        """Responsable, fecha límite y estado de las acciones del documento, solo de la empresa de la sesión.
+        disponible=False si falta la tabla (la app sigue guardando en el teléfono)."""
+        empresa, _ = _sesion()
+        if not empresa:
+            return JSONResponse({"ok": False, "error": "Inicia sesión para usar DIRECTA."}, status_code=401)
+        try:
+            filas = (get_supabase().table("plan_acciones")
+                     .select("recomendacion_id, responsable, fecha_limite, estado, actualizado_en")
+                     .eq("empresa_rut", empresa).eq("document_id", document_id).limit(500).execute().data or [])
+        except Exception as e:  # noqa: BLE001
+            print(f"[PLAN] plan_acciones no disponible ({str(e)[:120]}); ¿falta migracion_v12?", flush=True)
+            return {"ok": True, "disponible": False, "acciones": {}}
+        return {"ok": True, "disponible": True, "acciones": {
+            str(f.get("recomendacion_id")): {"responsable": f.get("responsable") or "", "fecha": f.get("fecha_limite") or "",
+                                             "estado": f.get("estado") or "pendiente", "actualizado_en": f.get("actualizado_en")}
+            for f in filas}}
+
+    @router.put("/api/dashboard/{document_id}/acciones/{recomendacion_id}")
+    def api_guardar_accion(document_id: str, recomendacion_id: str, payload: dict = Body(default={})):
+        """Guarda una acción para la empresa de la sesión. No inventa responsables ni fechas: solo guarda lo
+        que escribe la persona (una fecha vacía queda sin fecha)."""
+        empresa, usuario = _sesion()
+        if not empresa:
+            return JSONResponse({"ok": False, "error": "Inicia sesión para usar DIRECTA."}, status_code=401)
+        payload = payload or {}
+        estado = str(payload.get("estado") or "pendiente")
+        if estado not in ESTADOS_PLAN:
+            return JSONResponse({"ok": False, "error": "Estado no válido."}, status_code=400)
+        fecha = str(payload.get("fecha") or "").strip()
+        if fecha:
+            try:
+                datetime.strptime(fecha, "%Y-%m-%d")
+            except ValueError:
+                return JSONResponse({"ok": False, "error": "La fecha debe tener el formato AAAA-MM-DD."}, status_code=400)
+        rid = str(recomendacion_id)[:80]
+        data = dashboard_cacheado(get_supabase(), document_id)
+        if data is None or not any(str(r.get("id")) == rid for r in data.get("recomendaciones") or []):
+            return JSONResponse({"ok": False, "error": "La acción ya no está disponible."}, status_code=404)
+        fila = {"empresa_rut": empresa, "document_id": document_id, "recomendacion_id": rid,
+                "responsable": str(payload.get("responsable") or "").strip()[:120], "fecha_limite": fecha or None,
+                "estado": estado, "actualizado_por": usuario, "actualizado_en": datetime.now(timezone.utc).isoformat()}
+        try:
+            get_supabase().table("plan_acciones").upsert(fila, on_conflict="document_id,recomendacion_id").execute()
+        except Exception as e:  # noqa: BLE001
+            print(f"[PLAN] No se pudo guardar la acción ({str(e)[:120]}); ¿falta migracion_v12?", flush=True)
+            return {"ok": False, "disponible": False, "error": "Se guardó solo en este teléfono."}
+        return {"ok": True, "disponible": True}
 
     @router.post("/api/dashboard/{document_id}/pdf")
     def api_dashboard_pdf(document_id: str, payload: dict = Body(default={})):

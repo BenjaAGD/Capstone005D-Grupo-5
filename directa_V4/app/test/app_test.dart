@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -11,11 +13,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:directa_gg_app/core/api.dart';
 import 'package:directa_gg_app/core/desbloqueo.dart';
 import 'package:directa_gg_app/core/mensajes.dart';
+import 'package:directa_gg_app/core/notificaciones.dart';
 import 'package:directa_gg_app/core/sev.dart';
 import 'package:directa_gg_app/core/store.dart';
 import 'package:directa_gg_app/core/theme.dart';
 import 'package:directa_gg_app/main.dart';
 import 'package:directa_gg_app/screens/ajustes_screen.dart';
+import 'package:directa_gg_app/screens/dashboard_screen.dart' show accionVencida;
 import 'package:directa_gg_app/screens/desbloqueo_screen.dart';
 import 'package:directa_gg_app/screens/indicadores_screen.dart' show semaforo;
 import 'package:directa_gg_app/screens/login_screen.dart';
@@ -146,6 +150,83 @@ void main() {
       }
     }
     expect(total, 84);
+  });
+
+  test('una acción vence si pasó su fecha y no está completada', () {
+    final hoy = DateTime(2026, 12, 2);
+    expect(accionVencida({'estado': 'pendiente', 'fecha': '2026-12-01'}, hoy), isTrue);
+    expect(accionVencida({'estado': 'curso', 'fecha': '2026-12-01'}, hoy), isTrue);
+    expect(accionVencida({'estado': 'hecho', 'fecha': '2026-12-01'}, hoy), isFalse, reason: 'completada no vence');
+    expect(accionVencida({'estado': 'pendiente', 'fecha': '2026-12-02'}, hoy), isFalse, reason: 'vence el mismo día al terminar');
+    expect(accionVencida({'estado': 'pendiente', 'fecha': ''}, hoy), isFalse, reason: 'sin fecha no se inventa');
+  });
+
+  test('urgencia y plazo: sin dato se muestra "No determinado"', () {
+    expect(etiquetaUrgencia('inmediata'), 'Inmediata');
+    expect(etiquetaUrgencia(null), 'No determinada');
+    expect(etiquetaUrgencia('no_determinada'), 'No determinada');
+    expect(etiquetaPlazo('corto'), 'Corto plazo');
+    expect(etiquetaPlazo(null), 'No determinado');
+  });
+
+  group('alertas de riesgo al terminar el análisis', () {
+    Map<String, Map<String, dynamic>> analisisCon(List<String> severidades) => {
+          'financiero': {'senales': [for (final s in severidades) {'titulo': 'Señal', 'severidad': s}]},
+        };
+
+    test('el mensaje cuenta las señales críticas y altas', () {
+      final m = mensajeRiesgos('Informe Financiero Q3', analisisCon(['crítica', 'crítica', 'crítica', 'alta', 'alta', 'media']))!;
+      expect(m.titulo, 'Análisis completado: Informe Financiero Q3');
+      expect(m.texto, startsWith('Se detectaron 3 señales críticas y 2 altas que requieren revisión.'));
+      expect(mensajeRiesgos('X', analisisCon(['crítica']))!.texto, startsWith('Se detectó 1 señal crítica que requiere revisión.'));
+      expect(mensajeRiesgos('X', analisisCon(['alta', 'alta']))!.texto, startsWith('Se detectaron 2 señales altas'));
+    });
+
+    test('sin riesgos relevantes no hay alerta (las contradichas ya vienen bajadas a baja)', () {
+      expect(mensajeRiesgos('X', analisisCon(['media', 'baja', 'baja'])), isNull);
+      expect(mensajeRiesgos('X', null), isNull);
+    });
+
+    test('se avisa una sola vez por documento y abre el análisis', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await Store.open();
+      final st = AppState(store, client: backendSimulado());
+      final llamados = <MethodCall>[];
+      const canal = MethodChannel('directa/notif');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(canal, (c) async {
+        llamados.add(c);
+        return null;
+      });
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        st.docActivo = 'doc-q3';
+        st.analisis = analisisCon(['crítica', 'alta']);
+        await st.avisarRiesgos('doc-q3', 'Informe Q3');
+        await st.avisarRiesgos('doc-q3', 'Informe Q3');
+        final riesgos = llamados.where((c) => c.method == 'riesgo').toList();
+        expect(riesgos, hasLength(1), reason: 'sin duplicados');
+        final args = Map<String, dynamic>.from(riesgos.single.arguments as Map);
+        expect(args['titulo'], 'Análisis completado: Informe Q3');
+        expect(args['destino'], 'analisis');
+        // Otro documento sin riesgos: nada.
+        st.docActivo = 'doc-sin-riesgos';
+        st.analisis = analisisCon(['baja']);
+        await st.avisarRiesgos('doc-sin-riesgos', 'Otro');
+        expect(llamados.where((c) => c.method == 'riesgo'), hasLength(1));
+        // Tocar la alerta lleva a los hallazgos del análisis.
+        st.tab = 0;
+        Notificaciones.alAbrir = (d) {
+          if (d == 'analisis') st.go('resultados');
+        };
+        Notificaciones.alAbrir!('analisis');
+        expect(AppState.tabs[st.tab], 'analisis');
+        expect(st.analisisPestana, 0);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(canal, null);
+        Notificaciones.alAbrir = null;
+      }
+    });
   });
 
   group('protección con huella o bloqueo del teléfono', () {

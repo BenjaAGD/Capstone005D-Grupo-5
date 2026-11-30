@@ -154,6 +154,9 @@ _CLAVES_LISTA = ("docs", "documentos")
 
 
 def _ids_de_texto(valor):
+    """Ids de una lista JSON (["a", "b"]) o de un texto separado por comas ("a,b")."""
+    if isinstance(valor, (list, tuple, set)):
+        return [str(x).strip() for x in valor if x is not None and str(x).strip()]
     return [x.strip() for x in str(valor or "").split(",") if x.strip()]
 
 
