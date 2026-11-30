@@ -1,3 +1,8 @@
+// OCULTA (entrega del 2 de diciembre de 2026): esta pantalla no está enlazada desde Más ni desde el Shell
+// porque su botón aún no hace nada y prometía un análisis competitivo con fuentes públicas que no existe.
+// La comparación entre documentos cargados sigue en Dashboard → Comparar (modo "Competencia"), que aclara
+// que no consulta fuentes externas. Para volver a mostrarla: agregar el ítem en mas_screen.dart y la ruta
+// 'competencia' en shell.dart.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 

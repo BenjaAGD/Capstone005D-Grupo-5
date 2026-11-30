@@ -12,7 +12,6 @@ import '../widgets/asistente.dart';
 import '../widgets/common.dart';
 import 'ajustes_screen.dart';
 import 'archivos_screen.dart';
-import 'competencia_screen.dart';
 import 'aprendizaje_screen.dart';
 import 'dashboard_screen.dart';
 import 'detalle_analisis_screen.dart';
@@ -65,7 +64,6 @@ const _secundarias = {
   'memoria': 'Memoria Anual',
   'indicadores': 'Indicadores',
   'aprendizaje': 'Aprendizaje de los agentes',
-  'competencia': 'Comparar con competencia',
   'ajustes': 'Ajustes',
 };
 
@@ -192,11 +190,10 @@ class _Secundaria extends StatelessWidget {
       'memoria' => const MemoriaScreen(),
       'indicadores' => const IndicadoresScreen(),
       'aprendizaje' => const AprendizajeScreen(),
-      'competencia' => const CompetenciaScreen(),
       _ => const AjustesScreen(),
     };
     return Scaffold(
-      appBar: BarraDirecta(titulo: titulo, mostrarDoc: id != 'ajustes' && id != 'aprendizaje' && id != 'competencia'),
+      appBar: BarraDirecta(titulo: titulo, mostrarDoc: id != 'ajustes' && id != 'aprendizaje'),
       body: AsistenteOverlay(
         pantalla: id,
         child: Pagina(

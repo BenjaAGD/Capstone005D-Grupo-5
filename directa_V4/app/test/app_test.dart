@@ -504,6 +504,10 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
     _paso(label);
     await tab(label);
     expect(find.textContaining(titulo, findRichText: true), findsWidgets, reason: label);
+    if (label == 'Más') {
+      // "Comparar con competencia" queda oculta hasta que exista el análisis con fuentes públicas.
+      expect(find.text('Comparar con competencia'), findsNothing);
+    }
     _sinErrores('errores en $label');
   }
   await tab('Memoria');
@@ -530,7 +534,6 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
     ('diagnosticos', 'Detalle del análisis'),
     ('indicadores', 'KPI — ¿Cómo vamos?'),
     ('aprendizaje', 'POR REVISAR'),
-    ('competencia', 'Todavía no hay competidores'),
     ('ajustes', 'Cambiar contraseña'),
   ]) {
     _paso(id);
