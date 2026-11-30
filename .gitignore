@@ -32,3 +32,6 @@ credentials/
 /directa_V4 - copia/
 /directa_V4 - copia.rar
 *.rar
+
+# Carpeta local de Netlify CLI (a qué sitio está vinculada esta carpeta)
+.netlify
