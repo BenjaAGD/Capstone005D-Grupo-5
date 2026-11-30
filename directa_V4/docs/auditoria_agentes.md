@@ -1,5 +1,7 @@
 # Auditoría de los agentes de DIRECTA GG (Frente C1)
 
+> **Nota (30 de noviembre de 2026):** esta revisión es de octubre. El conjunto de pruebas y el evaluador que cita (`backend/pruebas/conjunto_pruebas.json`, `pruebas/evaluar.py`) **no están incluidos en DIRECTA V4**. El estado actual de entradas, salidas y validaciones de cada agente está en [`calidad_agentes.md`](calidad_agentes.md).
+
 **Fecha:** 15 de octubre de 2026  
 **Revisó:** Claude, como herramienta de desarrollo. No queda instalado en la app.  
 **Alcance:** los 14 agentes y el asistente general (`backend/agentes.py`), y la lógica que los ejecuta (`backend/main.py`).
