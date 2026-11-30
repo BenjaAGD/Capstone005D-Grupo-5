@@ -1839,6 +1839,26 @@ def diagnostico(document_id: str):
         return {"ok": False, "error": str(e)}
 
 
+@app.get("/api/auditoria")
+def ver_auditoria(document_id: str = "", limite: int = 50):
+    """Registro de accesos a documentos (migracion_v11), solo de la empresa de quien consulta.
+    Con `document_id`, solo ese documento (el middleware ya verificó que sea de la empresa)."""
+    empresa = seguridad.EMPRESA_ACTUAL.get()
+    if not empresa:
+        return {"ok": False, "error": "Inicia sesión para usar DIRECTA."}
+    try:
+        q = (supabase.table("auditoria_accesos")
+             .select("accedido_en, usuario_id, document_id, accion, resultado, codigo_http")
+             .eq("empresa_rut", empresa))
+        if document_id:
+            q = q.eq("document_id", document_id)
+        filas = q.order("accedido_en", desc=True).limit(max(1, min(int(limite or 50), 200))).execute().data or []
+        return {"ok": True, "registros": filas}
+    except Exception as e:  # noqa: BLE001
+        print(f"[AUDITORIA] No se pudo leer el registro: {e}", flush=True)
+        return {"ok": False, "error": "El registro de accesos no está disponible."}
+
+
 @app.delete("/api/documentos/{document_id}")
 def eliminar_documento(document_id: str):
     try:

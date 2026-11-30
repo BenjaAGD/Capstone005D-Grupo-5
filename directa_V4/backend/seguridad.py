@@ -11,15 +11,20 @@ Qué hace:
   4. El cliente de Supabase que usa el resto del código ([ClienteEmpresa]) filtra automáticamente la
      tabla `documentos` por la empresa de la petición y marca con ella los documentos nuevos. Así los
      listados y las memorias por año solo ven documentos propios, sin tocar cada ruta.
+  5. Cada acceso a un documento (permitido, denegado o con error, también sin sesión) queda en la tabla
+     auditoria_accesos (migracion_v11): quién, qué documento, qué acción, cuándo y con qué resultado.
 
 Requiere SUPABASE_SERVICE_ROLE_KEY (solo en el servidor, nunca en la app).
 """
 import contextvars
 import hashlib
 import json
+import os
+import queue
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
 from starlette.concurrency import run_in_threadpool
@@ -201,16 +206,142 @@ def ids_en_cuerpo(tipo, datos, completo):
     return ids
 
 
-class AutenticacionDirecta:
-    """Middleware ASGI. `obtener_cliente()` debe devolver el cliente REAL de Supabase (clave de servicio)."""
+# --------------------------------------------------------------------------- auditoría
 
-    def __init__(self, app, obtener_cliente):
+# No se registran el sondeo del avance (cada pocos segundos) ni las imágenes de cada página del visor.
+_RUTAS_SIN_AUDITORIA = re.compile(r"^/api/(?:progreso/|documentos/[^/]+/pagina/[^/]+/imagen$)")
+_AGRUPAR_SEGUNDOS = 60      # el mismo acceso repetido dentro de este plazo se guarda una sola vez
+_MAX_DOCUMENTOS_POR_PETICION = 10
+
+
+def accion_de(metodo, path):
+    """Tipo de acción sobre el documento, según la ruta (para leer el registro sin conocer la API)."""
+    if path.startswith("/api/auditoria"):
+        return "ver_auditoria"
+    if metodo == "DELETE":
+        return "eliminar"
+    if path.startswith("/api/subir-informe"):
+        return "subir"
+    if path.endswith(("/pdf", "/excel", "/original")) or path.startswith("/api/informe"):
+        return "descargar"
+    if path.startswith(("/api/consultar", "/api/verificar/", "/api/ruta-preguntas")) or path.endswith("/respuestas"):
+        return "consultar"
+    if path.startswith(("/api/analisis-reintentar", "/api/verificar-analisis/")):
+        return "analizar"
+    if metodo == "GET":
+        return "ver"
+    return "modificar"
+
+
+def resultado_de(codigo):
+    if codigo is None or codigo >= 500:
+        return "error"
+    if codigo < 400:
+        return "permitido"
+    if codigo in (401, 403, 404):
+        return "denegado"
+    return "error"
+
+
+class RegistroAuditoria:
+    """Guarda quién accedió a qué documento, cuándo y con qué resultado (tabla auditoria_accesos,
+    migracion_v11). No guarda tokens, contraseñas, preguntas ni contenido de documentos.
+    Escribe en segundo plano para no demorar las respuestas. Si la tabla no existe, se apaga 10 minutos
+    y la app sigue funcionando."""
+
+    TABLA = "auditoria_accesos"
+
+    def __init__(self, obtener_cliente, en_segundo_plano=True, ahora=time.time):
+        self._cliente = obtener_cliente
+        self._en_segundo_plano = en_segundo_plano
+        self._ahora = ahora
+        self._cola = queue.Queue(maxsize=5000)
+        self._recientes = {}
+        self._apagado_hasta = 0.0
+        self._hilo = None
+        self._cerrojo = threading.Lock()
+
+    def registrar(self, usuario_id, empresa, ids, metodo, path, codigo):
+        if not ids or _RUTAS_SIN_AUDITORIA.match(path) or self._ahora() < self._apagado_hasta:
+            return
+        accion, resultado, t = accion_de(metodo, path), resultado_de(codigo), self._ahora()
+        filas = []
+        for doc in list(dict.fromkeys(str(i)[:200] for i in ids if i))[:_MAX_DOCUMENTOS_POR_PETICION]:
+            clave = (usuario_id, empresa, doc, accion, resultado, path)
+            with self._cerrojo:
+                if self._recientes.get(clave, 0) > t:
+                    continue
+                if len(self._recientes) > 5000:
+                    self._recientes.clear()
+                self._recientes[clave] = t + _AGRUPAR_SEGUNDOS
+            filas.append({
+                "accedido_en": datetime.now(timezone.utc).isoformat(),
+                "usuario_id": usuario_id, "empresa_rut": empresa, "document_id": doc,
+                "accion": accion, "metodo": metodo, "ruta": path[:300],
+                "resultado": resultado, "codigo_http": codigo,
+            })
+        if not filas:
+            return
+        if not self._en_segundo_plano:
+            self._guardar(filas)
+            return
+        for f in filas:
+            try:
+                self._cola.put_nowait(f)
+            except queue.Full:
+                print("[AUDITORIA] Cola llena; se descarta un registro.", flush=True)
+        self._asegurar_hilo()
+
+    def _asegurar_hilo(self):
+        with self._cerrojo:
+            if self._hilo is None or not self._hilo.is_alive():
+                self._hilo = threading.Thread(target=self._trabajar, name="auditoria", daemon=True)
+                self._hilo.start()
+
+    def _trabajar(self):
+        while True:
+            lote = [self._cola.get()]
+            while len(lote) < 50:
+                try:
+                    lote.append(self._cola.get_nowait())
+                except queue.Empty:
+                    break
+            self._guardar(lote)
+
+    def _guardar(self, filas):
+        if self._ahora() < self._apagado_hasta:
+            return
+        try:
+            self._cliente().table(self.TABLA).insert(filas).execute()
+        except Exception as e:  # noqa: BLE001 - la auditoría nunca bota una petición
+            self._apagado_hasta = self._ahora() + 600
+            print(f"[AUDITORIA] No se pudo guardar ({str(e)[:160]}); ¿falta correr migracion_v11_auditoria.sql? "
+                  "Se reintenta en 10 minutos.", flush=True)
+
+
+class AutenticacionDirecta:
+    """Middleware ASGI. `obtener_cliente()` debe devolver el cliente REAL de Supabase (clave de servicio).
+    `auditoria`: dónde registrar los accesos a documentos (por defecto, la tabla auditoria_accesos;
+    AUDITORIA_ACCESOS=0 lo desactiva)."""
+
+    def __init__(self, app, obtener_cliente, auditoria=None):
         self.app = app
         self._cliente = obtener_cliente
         self._sesiones = {}
         self._empresas = {}
         self._propios = {}
         self._cerrojo = threading.Lock()
+        if auditoria is None and os.getenv("AUDITORIA_ACCESOS", "1").strip().lower() not in ("0", "false", "no"):
+            auditoria = RegistroAuditoria(obtener_cliente)
+        self._auditoria = auditoria
+
+    def _auditar(self, usuario_id, empresa, ids, metodo, path, codigo):
+        if not self._auditoria or not ids:
+            return
+        try:
+            self._auditoria.registrar(usuario_id, empresa, ids, metodo, path, codigo)
+        except Exception as e:  # noqa: BLE001
+            print(f"[AUDITORIA] {e}", flush=True)
 
     # ---- consultas (corren en un hilo) ----
     def _empresa_activa(self, rut):
@@ -286,12 +417,15 @@ class AutenticacionDirecta:
         auth = cabeceras.get("authorization", "")
         token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         recibir = receive
+        # Documentos que se piden (ruta y consulta); se conocen antes de validar, para registrar también
+        # los intentos sin sesión.
+        ids = ids_en_ruta(path) + ids_en_consulta(scope.get("query_string", b""))
+        usuario_id = empresa = None
         try:
             if not token:
                 raise _Rechazo(401, "Inicia sesión para usar DIRECTA.")
             usuario_id, empresa = await run_in_threadpool(self._validar, token)
 
-            ids = ids_en_ruta(path) + ids_en_consulta(scope.get("query_string", b""))
             if metodo in ("POST", "PUT", "PATCH", "DELETE"):
                 mensajes, completo, total = [], False, 0
                 while True:
@@ -316,8 +450,18 @@ class AutenticacionDirecta:
             if ids:
                 await run_in_threadpool(self._verificar_documentos, ids, empresa)
         except _Rechazo as r:
+            self._auditar(usuario_id, empresa, ids, metodo, path, r.estado)
             respuesta = JSONResponse({"ok": False, "error": r.mensaje}, status_code=r.estado)
             return await respuesta(scope, receive, send)
+
+        enviar = send
+        codigo = []
+        if ids and self._auditoria:
+            async def enviar(m):  # noqa: F811 - registra el acceso con el código de la respuesta
+                if m["type"] == "http.response.start" and not codigo:
+                    codigo.append(m["status"])
+                    self._auditar(usuario_id, empresa, ids, metodo, path, m["status"])
+                await send(m)
 
         scope.setdefault("state", {})
         scope["state"]["empresa_rut"] = empresa
@@ -325,7 +469,11 @@ class AutenticacionDirecta:
         t1 = EMPRESA_ACTUAL.set(empresa)
         t2 = USUARIO_ACTUAL.set(usuario_id)
         try:
-            await self.app(scope, recibir, send)
+            await self.app(scope, recibir, enviar)
+        except Exception:
+            if not codigo:
+                self._auditar(usuario_id, empresa, ids, metodo, path, 500)
+            raise
         finally:
             EMPRESA_ACTUAL.reset(t1)
             USUARIO_ACTUAL.reset(t2)

@@ -206,7 +206,7 @@ class PruebasSeguridad(unittest.TestCase):
     def test_documento_nuevo_queda_marcado_con_empresa_y_usuario(self):
         r = self.http.post("/api/subir-informe/", data={"document_id": "doc-nuevo"}, headers=self.con("tok-a"))
         self.assertEqual(r.status_code, 200)
-        insertado = [x for x in self.real.registro if x[0] == "insert"][-1][2]
+        insertado = [x for x in self.real.registro if x[0] == "insert" and x[1] == "documentos"][-1][2]
         self.assertEqual(insertado["empresa_rut"], EMPRESA_A)
         self.assertEqual(insertado["subido_por"], "u-a")
         # el hilo de segundo plano también conoce la empresa
