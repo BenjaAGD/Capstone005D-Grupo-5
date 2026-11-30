@@ -49,6 +49,7 @@ from starlette.concurrency import run_in_threadpool
 load_dotenv()
 
 import seguridad
+import registro
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 # Clave de servicio: solo vive en el servidor (Render). Con ella el backend lee las tablas cerradas por
@@ -118,8 +119,13 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["X-Request-ID"],
     max_age=600,
 )
+
+# Id por petición (cabecera X-Request-ID) y registro de errores 5xx sin datos sensibles (registro.py).
+# Va por fuera de todo, para que también las respuestas 401/403 y los errores lleven el id.
+app.add_middleware(registro.IdentificadorPeticion)
 
 for _mod in ("dashboard", "memoria", "indicadores", "guia", "tono", "memoria_pdf", "lectura"):
     try:
@@ -772,6 +778,13 @@ REGLAS CRÍTICAS:
 
 7. Sé COMPLETO y concreto: no resumas en exceso ni generalices. Usa los datos del documento
    (cifras, tablas, nombres, plazos) en vez de frases generales.
+
+8. PLAZO de cada señal: complétalo SOLO si el documento indica una fecha, un vencimiento o un término
+   explícito para ese riesgo (ej.: "el crédito vence en marzo de 2027", "deberá regularizarse en
+   30 días"). Copia esa frase con su página en "plazo_evidencia" y clasifica "plazo" como
+   "inmediato" (ya vencido, en curso o 3 meses o menos), "corto" (hasta 12 meses) o "mediano"
+   (más de 12 meses). Si el documento no lo dice: "plazo": "no_determinado" y "plazo_evidencia": "".
+   NO inventes ni estimes plazos.
 """)
 
     partes.append(
@@ -801,7 +814,7 @@ REGLAS CRÍTICAS:
         ejemplo[key] = {
             "resumen_ejecutivo": "string",
             "hallazgos": [{"titulo": "string", "descripcion": "string"}],
-            "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja"}],
+            "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja", "plazo": "inmediato|corto|mediano|no_determinado", "plazo_evidencia": "string"}],
             "omisiones": [{"descripcion": "string"}],
             "preguntas": [{"pregunta": "string"}],
             "recomendaciones": [{"descripcion": "string"}],
@@ -844,6 +857,36 @@ def _calcular_score(resultado):
         return SCORE_SIN_SENALES
     penal = sum(PENALIZACION_SEVERIDAD[_norm_sev(s.get("severidad"))] for s in senales)
     return max(SCORE_MINIMO, 100 - penal)
+
+
+PLAZOS = ("inmediato", "corto", "mediano", "no_determinado")
+
+# Urgencia = severidad × plazo (regla fija, documentada en el README). Sin plazo explícito en el
+# documento, la urgencia queda "no_determinada": no se deduce solo de la severidad.
+_URGENCIA = {
+    "crítica": {"inmediato": "inmediata", "corto": "alta", "mediano": "moderada"},
+    "alta": {"inmediato": "inmediata", "corto": "alta", "mediano": "moderada"},
+    "media": {"inmediato": "alta", "corto": "moderada", "mediano": "baja"},
+    "baja": {"inmediato": "moderada", "corto": "baja", "mediano": "baja"},
+}
+
+
+def _norm_plazo(valor, evidencia=None):
+    """Plazo de una señal. Sin una frase del documento que lo respalde, queda "no_determinado"."""
+    t = _normalizar_texto(str(valor or ""))
+    if not str(evidencia or "").strip():
+        return "no_determinado"
+    if "inmed" in t:
+        return "inmediato"
+    if "corto" in t:
+        return "corto"
+    if "median" in t or "largo" in t:
+        return "mediano"
+    return "no_determinado"
+
+
+def urgencia_de(severidad, plazo):
+    return _URGENCIA.get(_norm_sev(severidad), {}).get(plazo, "no_determinada")
 
 
 def _analisis_valido(r):
@@ -991,6 +1034,9 @@ def _normalizar_resultado_analisis(resultado):
                     item[k] = _limpiar_markdown(v)
     for s in resultado["senales"]:
         s["severidad"] = _norm_sev(s.get("severidad"))
+        s["plazo"] = _norm_plazo(s.get("plazo"), s.get("plazo_evidencia"))
+        s["plazo_evidencia"] = str(s.get("plazo_evidencia") or "").strip()[:300] if s["plazo"] != "no_determinado" else ""
+        s["urgencia"] = urgencia_de(s["severidad"], s["plazo"])
     score = resultado.get("score", 70)
     try:
         score = int(score)
@@ -1219,7 +1265,7 @@ def _ejemplo_json_panel(agentes_keys):
     return json.dumps({key: {
         "resumen_ejecutivo": "string",
         "hallazgos": [{"titulo": "string", "descripcion": "string"}],
-        "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja"}],
+        "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja", "plazo": "inmediato|corto|mediano|no_determinado", "plazo_evidencia": "string"}],
         "omisiones": [{"descripcion": "string"}],
         "preguntas": [{"pregunta": "string"}],
         "recomendaciones": [{"descripcion": "string"}],
@@ -1434,6 +1480,9 @@ def _verificar_senales_grupo(resultados, chunks, document_id=None):
         print(f"[VERIFICADOR] No se pudieron verificar las señales: {e}", flush=True)
         return None
     for r in resultados.values():
+        for sg in (r.get("senales") or []):
+            if isinstance(sg, dict):  # el verificador pudo bajar la severidad: la urgencia se recalcula
+                sg["urgencia"] = urgencia_de(sg.get("severidad"), sg.get("plazo") or "no_determinado")
         _recalcular_score(r)
         r["verificacion"] = {**verificador.resumen_por_agente(r), "modelo": resumen.get("modelo"),
                              "fecha": datetime.now().isoformat(timespec="seconds")}
@@ -2457,6 +2506,27 @@ _CACHE_PREPARACION = {}   # {document_id: {item_id: respuesta sugerida}}
 MARCA_PREPARAR = "[PREPARAR REUNION DIRECTA]"
 
 
+_PALABRAS_VACIAS_PREP = {"para", "como", "esta", "este", "estos", "estas", "sobre", "entre", "desde", "hasta", "cual",
+                         "cuales", "cuanto", "donde", "porque", "tiene", "tienen", "hacer", "puede", "sera", "debe",
+                         "deben", "empresa", "compania", "sociedad", "directorio", "gerente", "general", "plan",
+                         "nuestro", "nuestra", "frente", "respecto", "medidas"}
+
+
+def _palabras_clave(texto):
+    return {w for w in re.findall(r"[a-z0-9]{4,}", _normalizar_texto(texto or "")) if w not in _PALABRAS_VACIAS_PREP}
+
+
+def _senal_relacionada(pregunta, senales):
+    """La señal del agente de la que trata la pregunta (al menos 2 palabras clave en común), o None."""
+    clave = _palabras_clave(pregunta)
+    mejor, puntaje = None, 1
+    for sg in senales:
+        comunes = len(clave & _palabras_clave(f"{sg.get('titulo', '')} {sg.get('descripcion', '')}"))
+        if comunes > puntaje:
+            mejor, puntaje = sg, comunes
+    return mejor
+
+
 def _items_preparacion(document_id, max_items=12):
     from modulos_base import id_estable
     analisis = _obtener_todos_los_analisis(document_id)
@@ -2467,15 +2537,20 @@ def _items_preparacion(document_id, max_items=12):
         senales = sorted([x for x in (r.get("senales") or []) if isinstance(x, dict)],
                          key=lambda x: _ORDEN_SEV[_norm_sev(x.get("severidad"))])
         peor = senales[0] if senales else None
-        sev = _norm_sev(peor.get("severidad")) if peor else "baja"
         for q in (r.get("preguntas") or []):
             texto = str((q.get("pregunta") if isinstance(q, dict) else q) or "").strip()
             if not texto:
                 continue
+            # La severidad es la de la señal de la que trata la pregunta; si no trata de ninguna, la del
+            # riesgo más alto del área (y se marca así, para no presentarla como si fuera de la pregunta).
+            relacionada = _senal_relacionada(texto, senales)
+            base = relacionada or peor or {}
             filas.append((ag, {
                 "id": id_estable(document_id, ag, texto), "agente": ag, "pregunta": texto,
-                "severidad": sev, "motivo": (peor or {}).get("titulo", ""),
-                "verificacion_motivo": ((peor or {}).get("verificacion") or {}).get("estado"),
+                "severidad": _norm_sev(base.get("severidad")) if base else "baja",
+                "motivo": base.get("titulo", ""),
+                "relacion": "pregunta" if relacionada else "area",
+                "verificacion_motivo": (base.get("verificacion") or {}).get("estado"),
             }))
     filas.sort(key=lambda f: (_ORDEN_SEV[f[1]["severidad"]], _es_integrador(f[0])))
     elegidas = [it for _, it in _repartir(filas, max_items, max_por_agente=2)]
@@ -2505,48 +2580,94 @@ def api_preparar_reunion(document_id: str):
         return {"ok": False, "error": str(e), "preguntas": [], "senales_clave": []}
 
 
-def _sugerir_respuestas(document_id, items):
-    """Respuestas sugeridas para el GG, en lotes de 4 preguntas por llamada, solo con fragmentos del documento.
-    Cada una pasa por la capa 1 del verificador (cifras, páginas y plazos)."""
-    resultados = {}
-    for i in range(0, len(items), 4):
-        lote = items[i:i + 4]
-        bloques, frags_por_id = [], {}
-        for it in lote:
-            try:
-                ch = completar_tablas(document_id, ampliar_chunks(document_id, buscar_chunks(document_id, it["pregunta"], match_count=4), it["pregunta"], max_total=5))
-            except Exception:
-                ch = []
-            frags_por_id[it["id"]] = ch
-            contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] {(c.get('content') or '')[:MAX_CHARS_TABLA_COMPLETA if c.get('tabla_completa') else 3200]}" for c in ch)
-            bloques.append(f"### PREGUNTA {it['id']} ({_nombre_corto_agente(it['agente'])})\n{it['pregunta']}\n"
-                           f"FRAGMENTOS:\n{contexto or '(sin fragmentos)'}")
-        sistema = (
-            f"{MARCA_PREPARAR}\nEres el asesor que prepara al Gerente General para la sesión de directorio. Para cada "
-            "pregunta que el directorio probablemente le hará, redacta la respuesta que el gerente puede dar (máximo 80 "
-            "palabras, en primera persona del plural), usando SOLO los fragmentos de esa pregunta y citando la página "
-            "como (pág. N). Si los fragmentos no permiten responder, dilo y escribe en 'falta' qué dato hay que pedir. "
-            "No inventes cifras. Responde ÚNICAMENTE con este JSON:\n"
-            '{"respuestas":[{"id":"...","respuesta":"...","falta":"dato que falta o vacío"}]}'
-        )
+_PROMPT_PREPARAR = (
+    f"{MARCA_PREPARAR}\nEres el asesor que prepara al Gerente General para la sesión de directorio. Para cada "
+    "pregunta que el directorio probablemente le hará, redacta la respuesta que el gerente puede dar (máximo 90 "
+    "palabras, en primera persona del plural), usando SOLO los fragmentos de esa pregunta y citando la página "
+    "como (pág. N). Si los fragmentos no permiten responder, dilo y escribe en 'falta' qué dato hay que pedir. "
+    "No inventes cifras. Cada pregunta tiene una clave corta (P1, P2…): devuélvela EXACTA en 'clave'. "
+    "Responde ÚNICAMENTE con este JSON:\n"
+    '{"respuestas":[{"clave":"P1","respuesta":"...","falta":"dato que falta o vacío"}]}'
+)
+
+
+def _clave_de_respuesta(x, claves):
+    """Acepta 'P1', 'p1', '1', 'PREGUNTA P1' o el id original; devuelve la clave P<n> o None."""
+    for campo in ("clave", "id", "pregunta_id"):
+        bruto = str(x.get(campo) or "").strip()
+        if not bruto:
+            continue
+        if bruto in claves.values():  # el modelo devolvió el id largo original
+            return next(k for k, v in claves.items() if v == bruto)
+        m = re.search(r"(?:^|[^0-9a-z])p?\s*(\d{1,2})\s*$", bruto, re.I)
+        if m and f"P{int(m.group(1))}" in claves:
+            return f"P{int(m.group(1))}"
+    return None
+
+
+def _responder_lote(document_id, lote):
+    """Un llamado a la IA para hasta 4 preguntas. Devuelve {id: respuesta sugerida}."""
+    claves, bloques, frags_por_id = {}, [], {}
+    for n, it in enumerate(lote, 1):
+        clave = f"P{n}"
+        claves[clave] = it["id"]
         try:
-            texto = llamar_llm_chat(sistema, "\n\n".join(bloques) + "\n\nDevuelve el JSON.", temperatura=0.2,
-                                    max_tokens=1600, json_mode=True)
-            data = parsear_json_respuesta(texto)
-        except Exception as e:
-            print(f"[PREPARAR] Lote sin respuesta: {e}", flush=True)
-            data = {}
-        for x in (data.get("respuestas") or []) if isinstance(data, dict) else []:
-            if not isinstance(x, dict) or x.get("id") not in frags_por_id:
-                continue
-            resp = _quitar_pedido_de_pagina(str(x.get("respuesta") or "").strip())
-            if not resp:
-                continue
-            v = verificador.verificacion_solo_codigo(resp, frags_por_id[x["id"]])
-            resultados[x["id"]] = {"respuesta": resp, "falta": str(x.get("falta") or "").strip(),
-                                   "verificacion": {k: v[k] for k in ("estado", "etiqueta", "resumen")},
-                                   "alertas": [p["detalle"] for p in v["capa1"]["problemas"] if p["gravedad"] != "baja"][:3],
-                                   "fecha": datetime.now().isoformat(timespec="seconds")}
+            ch = completar_tablas(document_id, ampliar_chunks(
+                document_id, buscar_chunks(document_id, it["pregunta"], match_count=6), it["pregunta"], max_total=7))
+        except Exception as e:  # noqa: BLE001
+            print(f"[PREPARAR] Sin fragmentos para {clave}: {e}", flush=True)
+            ch = []
+        frags_por_id[it["id"]] = ch
+        contexto = "\n".join(f"[Página {c.get('page_number') or '?'}] "
+                             f"{(c.get('content') or '')[:MAX_CHARS_TABLA_COMPLETA if c.get('tabla_completa') else 3200]}"
+                             for c in ch)
+        bloques.append(f"### {clave} ({_nombre_corto_agente(it['agente'])})\n{it['pregunta']}\n"
+                       f"FRAGMENTOS:\n{contexto or '(sin fragmentos)'}")
+    try:
+        texto = llamar_llm_chat(_PROMPT_PREPARAR, "\n\n".join(bloques) + "\n\nDevuelve el JSON.", temperatura=0.2,
+                                max_tokens=2000, json_mode=True)
+        data = parsear_json_respuesta(texto)
+    except Exception as e:  # noqa: BLE001
+        print(f"[PREPARAR] Lote sin respuesta: {e}", flush=True)
+        data = {}
+    lista = data.get("respuestas") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    lista = [x for x in (lista or []) if isinstance(x, dict)]
+    resultados = {}
+    for pos, x in enumerate(lista):
+        clave = _clave_de_respuesta(x, claves)
+        if clave is None and len(lista) == len(lote):
+            clave = f"P{pos + 1}"  # sin clave reconocible, pero en el mismo orden y cantidad
+        if clave is None or claves[clave] in resultados:
+            continue
+        item_id = claves[clave]
+        resp = _quitar_pedido_de_pagina(str(x.get("respuesta") or "").strip())
+        if not resp:
+            continue
+        v = verificador.verificacion_solo_codigo(resp, frags_por_id[item_id])
+        resultados[item_id] = {"respuesta": resp, "falta": str(x.get("falta") or "").strip(),
+                               "verificacion": {k: v[k] for k in ("estado", "etiqueta", "resumen")},
+                               "alertas": [p["detalle"] for p in v["capa1"]["problemas"] if p["gravedad"] != "baja"][:3],
+                               "fecha": datetime.now().isoformat(timespec="seconds")}
+    if len(resultados) < len(lote):
+        print(f"[PREPARAR] {len(lote) - len(resultados)} de {len(lote)} preguntas sin respuesta en el lote", flush=True)
+    return resultados
+
+
+def _sugerir_respuestas(document_id, items):
+    """Respuestas sugeridas para el GG, en lotes de 4 preguntas por llamada (en paralelo), solo con fragmentos
+    del documento. Las que falten se reintentan una vez. Cada una pasa por la capa 1 del verificador."""
+    from concurrent.futures import ThreadPoolExecutor
+    lotes = [items[i:i + 4] for i in range(0, len(items), 4)]
+    resultados = {}
+    if lotes:
+        with ThreadPoolExecutor(max_workers=min(3, len(lotes))) as ex:
+            for r in ex.map(lambda lote: _responder_lote(document_id, lote), lotes):
+                resultados.update(r)
+    faltan = [it for it in items if it["id"] not in resultados]
+    if faltan:
+        print(f"[PREPARAR] Reintentando {len(faltan)} preguntas sin respuesta", flush=True)
+        for i in range(0, len(faltan), 4):
+            resultados.update(_responder_lote(document_id, faltan[i:i + 4]))
     return resultados
 
 

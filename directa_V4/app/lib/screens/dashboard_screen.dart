@@ -13,7 +13,16 @@ import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 
-const estadosPlan = [('pendiente', 'Pendiente'), ('curso', 'En curso'), ('hecho', 'Hecha')];
+const estadosPlan = [('pendiente', 'Pendiente'), ('curso', 'En curso'), ('hecho', 'Completada')];
+
+/// Vencida: tiene fecha límite, ya pasó y no está completada (se calcula; no se guarda).
+bool accionVencida(Map a, [DateTime? hoy]) {
+  if ('${a['estado'] ?? ''}' == 'hecho') return false;
+  final f = DateTime.tryParse('${a['fecha'] ?? ''}');
+  if (f == null) return false;
+  final h = hoy ?? DateTime.now();
+  return DateTime(f.year, f.month, f.day).isBefore(DateTime(h.year, h.month, h.day));
+}
 
 /// Dashboard: mismo contenido que dashboard.html (GET /api/dashboard/{id} y comparación).
 class DashboardScreen extends StatefulWidget {
@@ -69,6 +78,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       filtroAg = '';
       verTodasSen = false;
       if (d != null) WidgetsBinding.instance.addPostFrameCallback((_) => _cargar());
+      if (d != null) WidgetsBinding.instance.addPostFrameCallback((_) => _cargarAccionesEmpresa(d));
     }
   }
 
@@ -107,12 +117,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic> accDe(String id) =>
       Map<String, dynamic>.from(acciones[id] as Map? ?? {'estado': 'pendiente', 'responsable': '', 'fecha': ''});
 
-  void _guardarAccion(String id, Map<String, String> cambios) {
+  /// true si el plan se guarda para toda la empresa (tabla plan_acciones en el servidor).
+  bool planCompartido = false;
+
+  /// Trae responsable, fecha y estado guardados por la empresa; lo del servidor manda sobre lo del teléfono.
+  Future<void> _cargarAccionesEmpresa(String doc) async {
+    try {
+      final r = await st.api.getJson('/api/dashboard/${Uri.encodeComponent(doc)}/acciones');
+      if (!mounted || doc != _doc || r is! Map || r['ok'] != true) return;
+      planCompartido = r['disponible'] == true;
+      final remotas = r['acciones'];
+      if (remotas is Map) {
+        for (final e in remotas.entries) {
+          if (e.value is Map) acciones['${e.key}'] = Map<String, dynamic>.from(e.value as Map);
+        }
+        st.store.setJson(Store.kAcciones, acciones);
+      }
+      setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _guardarAccion(String id, Map<String, String> cambios) async {
     final a = accDe(id)..addAll(cambios);
     acciones[id] = a;
     st.store.setJson(Store.kAcciones, acciones);
-    st.toast('Cambios guardados en este teléfono');
     setState(() {});
+    final doc = _doc;
+    var compartido = false;
+    if (doc != null) {
+      try {
+        final r = await st.api.putJson('/api/dashboard/${Uri.encodeComponent(doc)}/acciones/${Uri.encodeComponent(id)}',
+            {'responsable': a['responsable'] ?? '', 'fecha': a['fecha'] ?? '', 'estado': a['estado'] ?? 'pendiente'});
+        compartido = r is Map && r['ok'] == true;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() => planCompartido = compartido);
+    st.toast(compartido ? 'Cambios guardados para tu empresa' : 'Cambios guardados en este teléfono');
   }
 
   Future<String?> _sugerirResponsable(Map<String, dynamic> recomendacion) async {
@@ -716,22 +757,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final n = recs.length;
     final hechas = recs.where((r) => accDe('${r['id']}')['estado'] == 'hecho').length;
     final curso = recs.where((r) => accDe('${r['id']}')['estado'] == 'curso').length;
+    final vencidas = recs.where((r) => accionVencida(accDe('${r['id']}'))).length;
     final pct = n > 0 ? (hechas / n * 100).round() : 0;
-    final lista = recs.where((r) => (accEstado.isEmpty || accDe('${r['id']}')['estado'] == accEstado) && (accAg.isEmpty || r['agente'] == accAg)).toList();
+    bool pasaEstado(Map<String, dynamic> r) {
+      final a = accDe('${r['id']}');
+      if (accEstado.isEmpty) return true;
+      if (accEstado == 'vencida') return accionVencida(a);
+      return a['estado'] == accEstado;
+    }
+
+    final lista = recs.where((r) => pasaEstado(r) && (accAg.isEmpty || r['agente'] == accAg)).toList();
     final vis = verTodasAcc ? lista : lista.take(12).toList();
     final agOps = <String, String>{for (final r in recs) '${r['agente']}': '${r['agente_nombre']}'};
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const SizedBox(height: 18),
       const Text('Plan de acción', style: TextStyle(fontSize: Fs.reading, fontWeight: FontWeight.w700)),
       const SizedBox(height: 3),
-      Text('Las recomendaciones de los agentes convertidas en tareas. Asigna responsable y fecha, y marca el avance. Se guarda en este teléfono.',
+      Text('Las recomendaciones de los agentes convertidas en tareas. Asigna responsable y fecha límite, y marca el avance. '
+          '${planCompartido ? 'Se guarda para tu empresa: lo ven las demás cuentas.' : 'Se guarda en este teléfono.'}',
           style: TextStyle(fontSize: Fs.sm, color: c.text2)),
       const SizedBox(height: 10),
       GgCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           GgBar(value: pct / 100, color: c.low, height: 10),
           const SizedBox(height: 6),
-          Text('$hechas de $n hechas ($pct%) · $curso en curso', style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text('$hechas de $n completadas ($pct%) · $curso en curso${vencidas > 0 ? ' · $vencidas vencidas' : ''}',
+              style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
           GgButton('Descargar Excel', icon: Icons.table_view_outlined, ghost: true, small: true, loading: excelCargando,
               onTap: () => _descargar('/api/dashboard/${Uri.encodeComponent(_doc!)}/excel', {'acciones': acciones}, 'Plan_de_accion.xlsx',
@@ -740,6 +791,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Wrap(spacing: 6, runSpacing: 6, children: [
             ChipBtn('Todas', on: accEstado.isEmpty, onTap: () => setState(() => accEstado = '')),
             for (final (v, l) in estadosPlan) ChipBtn(l, on: accEstado == v, onTap: () => setState(() => accEstado = v)),
+            ChipBtn('Vencidas', on: accEstado == 'vencida', onTap: () => setState(() => accEstado = 'vencida')),
           ]),
           const SizedBox(height: 10),
           GgSelect<String>(label: 'Agente', value: accAg, items: [('', 'Todos'), for (final e in agOps.entries) (e.key, e.value)],
@@ -964,7 +1016,15 @@ class _TareaState extends State<_Tarea> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(10), border: Border.all(color: c.border)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('${widget.r['agente_nombre']}', style: TextStyle(fontSize: Fs.sm, color: c.accentText, fontWeight: FontWeight.w700)),
+        Row(children: [
+          Expanded(child: Text('${widget.r['agente_nombre']}', style: TextStyle(fontSize: Fs.sm, color: c.accentText, fontWeight: FontWeight.w700))),
+          if (accionVencida({'estado': _estado, 'fecha': _fecha}))
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(color: c.crit.withValues(alpha: .12), borderRadius: BorderRadius.circular(20)),
+              child: Text('Vencida', style: TextStyle(fontSize: Fs.sm, color: c.crit, fontWeight: FontWeight.w700)),
+            ),
+        ]),
         const SizedBox(height: 3),
         Text('${widget.r['texto']}', style: TextStyle(fontSize: Fs.md, decoration: hecho ? TextDecoration.lineThrough : null, color: hecho ? c.text3 : c.text)),
         const SizedBox(height: 10),

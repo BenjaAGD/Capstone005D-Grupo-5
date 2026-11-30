@@ -294,6 +294,11 @@ class _TarjetaAgente extends StatelessWidget {
                 ]),
                 const SizedBox(height: 2),
                 Text('${s['descripcion'] ?? ''}', style: TextStyle(fontSize: Fs.md, color: c.text2)),
+                const SizedBox(height: 3),
+                Text('Urgencia: ${etiquetaUrgencia(s['urgencia'])} · Plazo: ${etiquetaPlazo(s['plazo'])}',
+                    style: TextStyle(fontSize: Fs.sm, color: c.text3, fontWeight: FontWeight.w600)),
+                if ('${s['plazo_evidencia'] ?? ''}'.trim().isNotEmpty)
+                  Text('Según el documento: ${s['plazo_evidencia']}', style: TextStyle(fontSize: Fs.sm, color: c.text3)),
               ]);
             }),
             bloque('Omisiones', listaDe(r, 'omisiones'), (o) => Text('${o['descripcion'] ?? o['titulo'] ?? ''}', style: const TextStyle(fontSize: Fs.md))),

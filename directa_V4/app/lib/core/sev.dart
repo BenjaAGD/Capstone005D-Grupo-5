@@ -15,6 +15,23 @@ String quitarTildes(String t) {
   return sb.toString();
 }
 
+/// Urgencia de una señal (la calcula el backend: severidad × plazo). Sin dato: "No determinada".
+String etiquetaUrgencia(Object? v) => switch ('${v ?? ''}') {
+      'inmediata' => 'Inmediata',
+      'alta' => 'Alta',
+      'moderada' => 'Moderada',
+      'baja' => 'Baja',
+      _ => 'No determinada',
+    };
+
+/// Plazo de una señal, solo si el documento lo indica. Sin dato: "No determinado".
+String etiquetaPlazo(Object? v) => switch ('${v ?? ''}') {
+      'inmediato' => 'Inmediato',
+      'corto' => 'Corto plazo',
+      'mediano' => 'Mediano plazo',
+      _ => 'No determinado',
+    };
+
 /// Misma regla que normSev() del index.html y _norm_sev() de main.py.
 String normSev(Object? v) {
   final t = quitarTildes((v ?? '').toString().toLowerCase());
