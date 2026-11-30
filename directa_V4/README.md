@@ -111,6 +111,7 @@ No dejes líneas vacías como `GEMINI_MODEL=`: si no usas una variable, bórrala
 | `migracion_v10_tablas_y_busqueda.sql` | Tablas completas (`document_tablas`) y búsqueda por palabras exactas |
 | `migracion_v11_auditoria.sql` | Registro de accesos a documentos (`auditoria_accesos`) |
 | `migracion_v12_empresa_y_compromisos.sql` | Valoraciones, lecciones y perfil de tono **separados por empresa**, y plan de acción compartido (`plan_acciones`) |
+| `migracion_v13_documentos_por_cuenta.sql` | Asigna dueño a los documentos antiguos (desde el registro de accesos). Desde esta versión **cada documento es privado de la cuenta que lo subió** |
 
 Cada migración termina con consultas de revisión. Por ejemplo, la v8 debe mostrar 0 políticas abiertas.
 Sin la v10, la v11 o la v12, el backend sigue funcionando y lo avisa en el registro. **Sin la v12, el aprendizaje y el perfil de tono no quedan separados por empresa**, así que es la más importante si hay más de una empresa.
@@ -205,7 +206,10 @@ El chat, los ítems del informe y los indicadores propios se guardan en el telé
 - **Separación entre empresas:** cada documento guarda su empresa (`documentos.empresa_rut`).
   - El middleware de `seguridad.py` revisa todo documento mencionado en la ruta, la consulta o el cuerpo.
     Si es de otra empresa, responde 404 "no encontrado".
-  - Los listados solo muestran los documentos propios.
+  - **Cada documento es privado de la cuenta que lo subió** (`documentos.subido_por`): otra cuenta, aunque sea de la misma
+    empresa, no lo ve en el listado y recibe 404 si lo pide. Los documentos antiguos sin dueño siguen visibles para su
+    empresa hasta asignarles uno (`migracion_v13_documentos_por_cuenta.sql`).
+  - El aprendizaje (👍/👎, lecciones) y el perfil de tono siguen siendo de la empresa, no de cada cuenta.
 - **Tablas cerradas (RLS):** `base_de_datos.sql` crea políticas abiertas (`using (true)`) para instalar desde cero.
   `migracion_v8_seguridad.sql` las **elimina** y quita los permisos de `anon` y `authenticated`, de modo que solo el
   backend (`service_role`) accede a las tablas. Las tablas nuevas (`document_tablas`, `auditoria_accesos`) nacen cerradas.

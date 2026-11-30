@@ -17,13 +17,16 @@ EMPRESA_B = "99999999-9"
 # token → (id, empresa, correo confirmado)
 TOKENS = {
     "tok-a": ("u-a", EMPRESA_A, True),
+    "tok-a2": ("u-a2", EMPRESA_A, True),  # otra cuenta de la MISMA empresa
     "tok-b": ("u-b", EMPRESA_B, True),
     "tok-sin-confirmar": ("u-c", EMPRESA_A, False),
     "tok-sin-empresa": ("u-d", "", True),
 }
 DOCUMENTOS = [
-    {"id": "doc-a", "empresa_rut": EMPRESA_A},
-    {"id": "doc-b", "empresa_rut": EMPRESA_B},
+    {"id": "doc-a", "empresa_rut": EMPRESA_A, "subido_por": "u-a"},
+    {"id": "doc-b", "empresa_rut": EMPRESA_B, "subido_por": "u-b"},
+    {"id": "doc-a2", "empresa_rut": EMPRESA_A, "subido_por": "u-a2"},
+    {"id": "doc-a-antiguo", "empresa_rut": EMPRESA_A, "subido_por": None},  # de antes de la v8: sin dueño
 ]
 
 
@@ -41,6 +44,17 @@ class ConsultaFalsa:
     def order(self, *a, **k): return self
     def eq(self, col, val): self.filtros.append(("eq", col, val)); return self
     def in_(self, col, vals): self.filtros.append(("in", col, list(vals))); return self
+    def or_(self, texto): self.filtros.append(("or", texto, None)); return self
+
+    @staticmethod
+    def _cumple_or(fila, texto):
+        for parte in texto.split(","):
+            col, op, val = parte.split(".", 2)
+            if op == "eq" and str(fila.get(col)) == val:
+                return True
+            if op == "is" and val == "null" and fila.get(col) is None:
+                return True
+        return False
 
     def execute(self):
         if self.accion == "insert":
@@ -50,6 +64,8 @@ class ConsultaFalsa:
         for tipo, col, val in self.filtros:
             if tipo == "eq":
                 filas = [f for f in filas if f.get(col) == val]
+            elif tipo == "or":
+                filas = [f for f in filas if self._cumple_or(f, col)]
             else:
                 filas = [f for f in filas if f.get(col) in val]
         return SimpleNamespace(data=filas)
@@ -202,6 +218,28 @@ class PruebasSeguridad(unittest.TestCase):
         self.http.get("/api/documentos", headers=self.con("tok-a"))
         consulta = [r for r in self.real.registro if r[0] == "select" and r[1] == "documentos"][-1]
         self.assertIn(("eq", "empresa_rut", EMPRESA_A), consulta[2])
+
+    # ---- cada documento es de la cuenta que lo subió ----
+    def test_otra_cuenta_de_la_misma_empresa_no_ve_el_documento(self):
+        self.assertEqual(self.http.get("/api/dashboard/doc-a", headers=self.con("tok-a2")).status_code, 404)
+        self.assertEqual(self.http.get("/api/dashboard/doc-a2", headers=self.con("tok-a2")).status_code, 200)
+        self.assertEqual(self.http.get("/api/dashboard/doc-a2", headers=self.con("tok-a")).status_code, 404)
+
+    def test_el_listado_solo_trae_mis_documentos(self):
+        r = self.http.get("/api/documentos", headers=self.con("tok-a"))
+        self.assertEqual(sorted(r.json()["docs"]), ["doc-a", "doc-a-antiguo"])
+        r = self.http.get("/api/documentos", headers=self.con("tok-a2"))
+        self.assertEqual(sorted(r.json()["docs"]), ["doc-a-antiguo", "doc-a2"])
+
+    def test_documento_antiguo_sin_dueno_sigue_visible_para_su_empresa(self):
+        self.assertEqual(self.http.get("/api/dashboard/doc-a-antiguo", headers=self.con("tok-a2")).status_code, 200)
+        self.assertEqual(self.http.get("/api/dashboard/doc-a-antiguo", headers=self.con("tok-b")).status_code, 404)
+
+    def test_chat_y_listas_con_documento_de_otra_cuenta_404(self):
+        r = self.http.post("/api/consultar/", data={"document_id": "doc-a", "pregunta": "x"}, headers=self.con("tok-a2"))
+        self.assertEqual(r.status_code, 404)
+        r = self.http.post("/api/memoria/pdf", json={"documentos": ["doc-a2", "doc-a"]}, headers=self.con("tok-a2"))
+        self.assertEqual(r.status_code, 404)
 
     def test_documento_nuevo_queda_marcado_con_empresa_y_usuario(self):
         r = self.http.post("/api/subir-informe/", data={"document_id": "doc-nuevo"}, headers=self.con("tok-a"))

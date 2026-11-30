@@ -7,7 +7,8 @@ Qué hace:
   2. La empresa de la persona sale de `app_metadata.rut_empresa` (el usuario NO puede editarlo; lo copia
      un trigger de la base al crear la cuenta, ver migracion_v8). Debe estar activa en empresas_autorizadas.
   3. Si la petición menciona un documento (en la ruta, la consulta o el cuerpo) que pertenece a otra
-     empresa, responde 404 como si no existiera.
+     empresa o que subió OTRA cuenta, responde 404 como si no existiera. Cada documento es privado de la
+     cuenta que lo subió (columna subido_por); los antiguos sin dueño siguen visibles para su empresa.
   4. El cliente de Supabase que usa el resto del código ([ClienteEmpresa]) filtra automáticamente la
      tabla `documentos` por la empresa de la petición y marca con ella los documentos nuevos. Así los
      listados y las memorias por año solo ven documentos propios, sin tocar cada ruta.
@@ -73,7 +74,8 @@ def propagar_contexto_en_hilos():
 # --------------------------------------------------------------------------- cliente
 
 class _TablaDocumentos:
-    """La tabla `documentos` limitada a la empresa de la petición."""
+    """La tabla `documentos` limitada a la empresa de la petición y a los documentos de la cuenta que
+    la hace (subido_por). Los documentos antiguos sin dueño siguen visibles para toda su empresa."""
 
     def __init__(self, tabla, empresa, usuario):
         self._t = tabla
@@ -89,14 +91,20 @@ class _TablaDocumentos:
             fila.setdefault("subido_por", self._usuario)
         return fila
 
+    def _propios(self, q):
+        q = q.eq("empresa_rut", self._empresa)
+        if self._usuario:
+            q = q.or_(f"subido_por.eq.{self._usuario},subido_por.is.null")
+        return q
+
     def select(self, *a, **k):
-        return self._t.select(*a, **k).eq("empresa_rut", self._empresa)
+        return self._propios(self._t.select(*a, **k))
 
     def update(self, *a, **k):
-        return self._t.update(*a, **k).eq("empresa_rut", self._empresa)
+        return self._propios(self._t.update(*a, **k))
 
     def delete(self, *a, **k):
-        return self._t.delete(*a, **k).eq("empresa_rut", self._empresa)
+        return self._propios(self._t.delete(*a, **k))
 
     def insert(self, fila, *a, **k):
         return self._t.insert(self._marcar(fila), *a, **k)
@@ -388,14 +396,14 @@ class AutenticacionDirecta:
             self._sesiones[clave] = (ahora + _VIGENCIA_SESION, datos)
         return datos
 
-    def _verificar_documentos(self, ids, empresa):
+    def _verificar_documentos(self, ids, empresa, usuario=None):
         ahora = time.time()
         pendientes = sorted({i for i in ids if i and not i.startswith("__")
-                             and self._propios.get((empresa, i), 0) <= ahora})
+                             and self._propios.get((empresa, usuario, i), 0) <= ahora})
         if not pendientes:
             return
         try:
-            filas = (self._cliente().table("documentos").select("id, empresa_rut")
+            filas = (self._cliente().table("documentos").select("id, empresa_rut, subido_por")
                      .in_("id", pendientes).execute().data or [])
         except Exception as e:  # noqa: BLE001
             print(f"[SEGURIDAD] No se pudo comprobar el dueño del documento: {e}", flush=True)
@@ -403,7 +411,10 @@ class AutenticacionDirecta:
         for f in filas:
             if rut_normal(f.get("empresa_rut")) != empresa:
                 raise _Rechazo(404, "Documento no encontrado.")
-            self._propios[(empresa, f["id"])] = ahora + _VIGENCIA_PROPIEDAD
+            dueno = f.get("subido_por")
+            if dueno and usuario and str(dueno) != str(usuario):
+                raise _Rechazo(404, "Documento no encontrado.")  # es de otra cuenta de la misma empresa
+            self._propios[(empresa, usuario, f["id"])] = ahora + _VIGENCIA_PROPIEDAD
         if len(self._propios) > 5000:
             self._propios.clear()
 
@@ -451,7 +462,7 @@ class AutenticacionDirecta:
                     return await receive()
 
             if ids:
-                await run_in_threadpool(self._verificar_documentos, ids, empresa)
+                await run_in_threadpool(self._verificar_documentos, ids, empresa, usuario_id)
         except _Rechazo as r:
             self._auditar(usuario_id, empresa, ids, metodo, path, r.estado)
             respuesta = JSONResponse({"ok": False, "error": r.mensaje}, status_code=r.estado)
