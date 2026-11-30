@@ -19,6 +19,7 @@ import 'package:directa_gg_app/core/store.dart';
 import 'package:directa_gg_app/core/theme.dart';
 import 'package:directa_gg_app/main.dart';
 import 'package:directa_gg_app/screens/ajustes_screen.dart';
+import 'package:directa_gg_app/screens/dashboard_screen.dart' show accionVencida;
 import 'package:directa_gg_app/screens/desbloqueo_screen.dart';
 import 'package:directa_gg_app/screens/indicadores_screen.dart' show semaforo;
 import 'package:directa_gg_app/screens/login_screen.dart';
@@ -149,6 +150,15 @@ void main() {
       }
     }
     expect(total, 84);
+  });
+
+  test('una acción vence si pasó su fecha y no está completada', () {
+    final hoy = DateTime(2026, 12, 2);
+    expect(accionVencida({'estado': 'pendiente', 'fecha': '2026-12-01'}, hoy), isTrue);
+    expect(accionVencida({'estado': 'curso', 'fecha': '2026-12-01'}, hoy), isTrue);
+    expect(accionVencida({'estado': 'hecho', 'fecha': '2026-12-01'}, hoy), isFalse, reason: 'completada no vence');
+    expect(accionVencida({'estado': 'pendiente', 'fecha': '2026-12-02'}, hoy), isFalse, reason: 'vence el mismo día al terminar');
+    expect(accionVencida({'estado': 'pendiente', 'fecha': ''}, hoy), isFalse, reason: 'sin fecha no se inventa');
   });
 
   test('urgencia y plazo: sin dato se muestra "No determinado"', () {
