@@ -54,6 +54,9 @@ FAQ = [
     (["excel", "plan de accion"], "El botón «Excel» del Dashboard descarga el plan de acción en una planilla ordenada, con encabezado fijo para filtrar."),
     (["contrasena", "clave", "password"],
      "Ve a Más → Ajustes y toca «Cambiar contraseña». Te enviaremos un enlace a tu correo; ábrelo desde el celular y elige la nueva contraseña."),
+    (["huella", "rostro", "biometr", "bloqueo", "proteger la app"],
+     "En Más → Ajustes, en «Seguridad», activa «Pedir huella o bloqueo del teléfono». DIRECTA la pedirá al abrirse y al volver "
+     "después de 5 minutos; si no funciona, puedes entrar con tu correo y contraseña. La app no guarda tu huella ni tu clave."),
     (["tamano de letra", "letra", "tema oscuro", "modo oscuro"],
      "En Más → Ajustes, en «Apariencia», puedes activar el tema oscuro y ajustar el tamaño de letra con la barra."),
     (["lento", "demora", "carga"], "Los módulos quedan cargados en segundo plano. Si algo tarda, pulsa «Actualizar datos». Los análisis se guardan, así que no se recalculan."),

@@ -36,7 +36,7 @@ const _sugAyuda = {
   'indicadores': ['¿Cómo creo un KPI?', '¿Qué diferencia hay entre KPI y KRI?'],
   'informe': ['¿Cómo descargo el informe?', '¿Qué incluye el PDF?'],
   'aprendizaje': ['¿Qué es una lección?', '¿Cómo se aprueba una lección?'],
-  'ajustes': ['¿Cómo cambio mi contraseña?', '¿Cómo cambio el tamaño de letra?'],
+  'ajustes': ['¿Cómo activo la huella?', '¿Cómo cambio mi contraseña?', '¿Cómo cambio el tamaño de letra?'],
 };
 
 /// Burbuja del asistente (Frente E2). Se puede ARRASTRAR a cualquier lugar de la pantalla: al soltarla

@@ -44,6 +44,7 @@ dependencies:
   google_fonts: ^6.3.3
   web: ^1.1.1
   pdfx: ^2.9.2 # visor de PDF dentro de la app (Mis archivos y memoria generada)
+  local_auth: ^3.0.2 # huella, rostro o bloqueo del teléfono al reabrir (opcional, en Ajustes)
 
 dev_dependencies:
   flutter_test:

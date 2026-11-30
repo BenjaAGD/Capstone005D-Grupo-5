@@ -9,11 +9,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:directa_gg_app/core/api.dart';
+import 'package:directa_gg_app/core/desbloqueo.dart';
 import 'package:directa_gg_app/core/mensajes.dart';
 import 'package:directa_gg_app/core/sev.dart';
 import 'package:directa_gg_app/core/store.dart';
 import 'package:directa_gg_app/core/theme.dart';
 import 'package:directa_gg_app/main.dart';
+import 'package:directa_gg_app/screens/ajustes_screen.dart';
+import 'package:directa_gg_app/screens/desbloqueo_screen.dart';
 import 'package:directa_gg_app/screens/indicadores_screen.dart' show semaforo;
 import 'package:directa_gg_app/screens/login_screen.dart';
 import 'package:directa_gg_app/screens/registro_screen.dart';
@@ -145,6 +148,163 @@ void main() {
     expect(total, 84);
   });
 
+  group('protección con huella o bloqueo del teléfono', () {
+    late _AutenticadorFalso falso;
+    late Store cuenta;
+    var salio = false;
+    var ahora = DateTime(2026, 12, 1, 9);
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      cuenta = (await Store.open()).forUser('usuario-1');
+      falso = _AutenticadorFalso();
+      Desbloqueo.autenticador = falso;
+      ahora = DateTime(2026, 12, 1, 9);
+      Desbloqueo.ahora = () => ahora;
+      salio = false;
+    });
+
+    tearDown(() {
+      Desbloqueo.autenticador = AutenticadorDelTelefono();
+      Desbloqueo.ahora = DateTime.now;
+    });
+
+    Widget app({bool alInicio = true}) => ProteccionSesion(
+          store: cuenta,
+          bloquearAlInicio: alInicio,
+          alUsarContrasena: () async => salio = true,
+          child: const MaterialApp(home: Scaffold(body: Text('Contenido de la app'))),
+        );
+
+    testWidgets('sin activarla no se pide nada', (tester) async {
+      await tester.pumpWidget(app());
+      await tester.pump();
+      expect(find.text('Contenido de la app'), findsOneWidget);
+      expect(falso.pedidos, 0);
+    });
+
+    testWidgets('al reabrir con la sesión guardada pide la huella y luego muestra la app', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      await tester.pumpWidget(app());
+      await tester.pump();
+      await tester.pump();
+      expect(falso.pedidos, 1);
+      expect(find.text('Contenido de la app'), findsOneWidget, reason: 'la huella fue correcta');
+      expect(find.text('DIRECTA está protegida'), findsNothing);
+    });
+
+    testWidgets('justo después de entrar con la contraseña no se vuelve a pedir', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      await tester.pumpWidget(app(alInicio: false));
+      await tester.pump();
+      expect(falso.pedidos, 0);
+      expect(find.text('Contenido de la app'), findsOneWidget);
+    });
+
+    testWidgets('si la huella falla, la app sigue tapada y se puede entrar con la contraseña', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      falso.resultado = ResultadoDesbloqueo.cancelado;
+      await tester.pumpWidget(app());
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Contenido de la app'), findsNothing);
+      expect(find.textContaining('No pudimos confirmar que eres tú'), findsOneWidget);
+      // Reintentar con la huella correcta.
+      falso.resultado = ResultadoDesbloqueo.ok;
+      await tester.tap(find.text('Desbloquear'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Contenido de la app'), findsOneWidget);
+      expect(falso.pedidos, 2);
+    });
+
+    testWidgets('usar la contraseña cierra la sesión', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      falso.resultado = ResultadoDesbloqueo.cancelado;
+      await tester.pumpWidget(app());
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('Usar mi correo y contraseña'));
+      await tester.pump();
+      expect(salio, isTrue);
+      expect(Desbloqueo.activo(cuenta), isTrue, reason: 'el teléfono sí tiene bloqueo: la preferencia se mantiene');
+    });
+
+    testWidgets('si el teléfono ya no tiene huella ni bloqueo, pide la contraseña y apaga la opción', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      falso
+        ..hayBloqueo = false
+        ..resultado = ResultadoDesbloqueo.noDisponible;
+      await tester.pumpWidget(app());
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('ya no tiene huella ni bloqueo'), findsOneWidget);
+      expect(find.text('Desbloquear'), findsNothing);
+      await tester.tap(find.text('Usar mi correo y contraseña'));
+      await tester.pump();
+      expect(salio, isTrue);
+      expect(Desbloqueo.activo(cuenta), isFalse);
+    });
+
+    testWidgets('al volver después de 5 minutos se pide; antes, no', (tester) async {
+      await Desbloqueo.guardar(cuenta, true);
+      await tester.pumpWidget(app(alInicio: false));
+      await tester.pump();
+      Future<void> fondo(Duration cuanto) async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        ahora = ahora.add(cuanto);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        await tester.pump();
+      }
+
+      await fondo(const Duration(minutes: 1));
+      expect(falso.pedidos, 0, reason: 'una pausa corta no bloquea');
+      falso.resultado = ResultadoDesbloqueo.cancelado;
+      await fondo(const Duration(minutes: Desbloqueo.minutosEnSegundoPlano));
+      expect(falso.pedidos, 1);
+      expect(find.text('DIRECTA está protegida'), findsOneWidget);
+      expect(find.text('Contenido de la app'), findsNothing);
+    });
+
+    testWidgets('en Ajustes se activa solo después de confirmar con la huella', (tester) async {
+      SharedPreferences.setMockInitialValues({Store.kFont: 1.0});
+      final store = await Store.open();
+      final st = AppState(store, client: backendSimulado());
+      await tester.pumpWidget(ChangeNotifierProvider.value(
+        value: st,
+        child: MaterialApp(
+            theme: AppTheme.build(Brightness.light),
+            home: const Scaffold(body: SingleChildScrollView(child: AjustesScreen()))),
+      ));
+      await tester.pump();
+      final interruptor = find.widgetWithText(SwitchListTile, 'Pedir huella o bloqueo del teléfono');
+      await tester.ensureVisible(interruptor);
+      // Teléfono sin bloqueo de pantalla: no se activa.
+      falso.hayBloqueo = false;
+      await tester.tap(interruptor);
+      await tester.pump();
+      expect(Desbloqueo.activo(store), isFalse);
+      expect(falso.pedidos, 0);
+      // Con bloqueo y huella correcta: se activa.
+      falso.hayBloqueo = true;
+      await tester.tap(interruptor);
+      await tester.pump();
+      await tester.pump();
+      expect(falso.pedidos, 1);
+      expect(Desbloqueo.activo(store), isTrue);
+      // Y se puede desactivar.
+      await tester.tap(interruptor);
+      await tester.pump();
+      expect(Desbloqueo.activo(store), isFalse);
+      await tester.pump(const Duration(seconds: 5));
+    });
+  });
+
   for (final tam in tamanos) {
     final nombre = '${tam.width.toInt()}x${tam.height.toInt()}';
 
@@ -194,6 +354,25 @@ void main() {
       final store = await Store.open();
       await _enCelular(tester, tam, () => _recorrido(tester, store));
     }, timeout: const Timeout(Duration(minutes: 4)));
+  }
+}
+
+/// Sistema operativo simulado para la huella o el bloqueo del teléfono.
+class _AutenticadorFalso implements Autenticador {
+  bool hayBloqueo = true;
+  ResultadoDesbloqueo resultado = ResultadoDesbloqueo.ok;
+  int pedidos = 0;
+
+  @override
+  Future<bool> disponible() async => hayBloqueo;
+
+  @override
+  Future<bool> tieneBiometria() async => hayBloqueo;
+
+  @override
+  Future<ResultadoDesbloqueo> autenticar(String motivo) async {
+    pedidos++;
+    return hayBloqueo ? resultado : ResultadoDesbloqueo.noDisponible;
   }
 }
 
@@ -379,8 +558,9 @@ Future<void> _recorrido(WidgetTester tester, Store store) async {
       expect(find.text('Cerrar sesión'), findsOneWidget);
       expect(find.text('Cambiar contraseña'), findsOneWidget);
       expect(find.textContaining('demo', findRichText: true), findsNothing);
-      // Sin PIN, huella ni datos técnicos del servidor o de la IA.
-      for (final tecnico in ['desbloquear', 'Huella', 'PIN', 'Servidor', 'servidor', 'Groq', 'NVIDIA', 'Gemini', 'URL']) {
+      // La protección con huella es opcional y está en Ajustes; sin datos técnicos del servidor o de la IA.
+      expect(find.text('Pedir huella o bloqueo del teléfono'), findsOneWidget);
+      for (final tecnico in ['Servidor', 'servidor', 'Groq', 'NVIDIA', 'Gemini', 'URL']) {
         expect(find.textContaining(tecnico, findRichText: true), findsNothing, reason: 'Ajustes muestra "$tecnico"');
       }
       await tester.tap(find.text('Agregar mi nombre'));

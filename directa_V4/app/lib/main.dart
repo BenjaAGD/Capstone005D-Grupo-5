@@ -6,6 +6,7 @@ import 'core/config.dart';
 import 'core/servidor_estado.dart';
 import 'core/store.dart';
 import 'core/theme.dart';
+import 'screens/desbloqueo_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/shell.dart';
 import 'state/app_state.dart';
@@ -75,7 +76,14 @@ class DirectaApp extends StatelessWidget {
         return ChangeNotifierProvider(
           key: ValueKey(user!.id),
           create: (_) => AppState(store.forUser(user.id))..init(),
-          child: const AppConSesion(),
+          // Huella o bloqueo del teléfono (opcional, en Ajustes). Se pide al abrir la app con una sesión
+          // guardada (evento initialSession), no justo después de entrar con la contraseña (signedIn).
+          child: ProteccionSesion(
+            store: store.forUser(user.id),
+            bloquearAlInicio: snapshot.data?.event != AuthChangeEvent.signedIn,
+            alUsarContrasena: () => auth.signOut(),
+            child: const AppConSesion(),
+          ),
         );
       },
     );

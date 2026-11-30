@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/desbloqueo.dart';
 import '../core/rut.dart';
 import '../core/theme.dart';
 import '../core/usuario.dart';
@@ -122,6 +124,36 @@ class _AjustesScreenState extends State<AjustesScreen> {
     }
   }
 
+  bool _cambiandoBloqueo = false;
+
+  /// Activa o desactiva la protección. Para activarla, primero se confirma una vez con la huella o el
+  /// bloqueo del teléfono (así se sabe que funciona en este equipo).
+  Future<void> _cambiarBloqueo(AppState st, bool activar) async {
+    if (!activar) {
+      await Desbloqueo.guardar(st.store, false);
+      if (mounted) setState(() {});
+      st.toast('Listo: DIRECTA ya no pedirá la huella al abrir.');
+      return;
+    }
+    setState(() => _cambiandoBloqueo = true);
+    try {
+      if (!await Desbloqueo.autenticador.disponible()) {
+        st.toast('Tu teléfono no tiene huella ni bloqueo de pantalla. Configúralo en los ajustes del teléfono para usar esta opción.',
+            err: true);
+        return;
+      }
+      final r = await Desbloqueo.autenticador.autenticar('Confirma que eres tú para proteger DIRECTA');
+      if (r == ResultadoDesbloqueo.ok) {
+        await Desbloqueo.guardar(st.store, true);
+        st.toast('Listo: DIRECTA pedirá tu huella o el bloqueo del teléfono al abrir.');
+      } else {
+        st.toast('No se activó: no pudimos confirmar que eres tú.', err: true);
+      }
+    } finally {
+      if (mounted) setState(() => _cambiandoBloqueo = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.c;
@@ -198,6 +230,21 @@ class _AjustesScreenState extends State<AjustesScreen> {
           GgButton('Cerrar sesión', ghost: true, expand: true, icon: Icons.logout, onTap: _cerrarSesion),
         ]),
       ),
+      if (!kIsWeb)
+        GgCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const SecTitle('Seguridad'),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: Desbloqueo.activo(st.store),
+              onChanged: _cambiandoBloqueo ? null : (v) => _cambiarBloqueo(st, v),
+              title: const Text('Pedir huella o bloqueo del teléfono'),
+              subtitle: Text('Al abrir DIRECTA y al volver después de ${Desbloqueo.minutosEnSegundoPlano} minutos. '
+                  'Si no funciona, puedes entrar con tu correo y contraseña.',
+                  style: TextStyle(fontSize: Fs.sm, color: c.text2)),
+            ),
+          ]),
+        ),
       GgCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const SecTitle('Apariencia'),
