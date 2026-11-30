@@ -5,6 +5,7 @@ Sin llaves ni red: se usa el guardado local en una carpeta temporal y un Supabas
 Ejecutar desde backend/:   python -m unittest test_aislamiento -v
 """
 import io
+import os
 import shutil
 import tempfile
 import unittest
@@ -13,7 +14,14 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-import aprendizaje
+import dotenv
+
+dotenv.load_dotenv = lambda *a, **k: False  # las pruebas nunca leen el .env real
+for _k, _v in {"NVIDIA_API_KEY": "nvapi-prueba", "SUPABASE_URL": "https://ejemplo.supabase.co",
+               "SUPABASE_SERVICE_ROLE_KEY": "clave-prueba"}.items():
+    os.environ.setdefault(_k, _v)  # llaves falsas: sin red ni llaves reales
+
+import aprendizaje  # noqa: E402
 import persistencia
 import seguridad
 import tono

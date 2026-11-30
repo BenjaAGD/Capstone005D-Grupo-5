@@ -4,6 +4,7 @@ Supabase es simulado: sin llaves ni red.
 Ejecutar desde backend/:   python -m unittest test_compromisos -v
 """
 import io
+import os
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -11,7 +12,14 @@ from types import SimpleNamespace
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-import dashboard
+import dotenv
+
+dotenv.load_dotenv = lambda *a, **k: False  # las pruebas nunca leen el .env real
+for _k, _v in {"NVIDIA_API_KEY": "nvapi-prueba", "SUPABASE_URL": "https://ejemplo.supabase.co",
+               "SUPABASE_SERVICE_ROLE_KEY": "clave-prueba"}.items():
+    os.environ.setdefault(_k, _v)  # llaves falsas: sin red ni llaves reales
+
+import dashboard  # noqa: E402
 import seguridad
 
 EMPRESA_A, EMPRESA_B = "76123456-0", "99999999-9"
