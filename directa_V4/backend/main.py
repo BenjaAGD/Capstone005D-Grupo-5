@@ -772,6 +772,13 @@ REGLAS CRÍTICAS:
 
 7. Sé COMPLETO y concreto: no resumas en exceso ni generalices. Usa los datos del documento
    (cifras, tablas, nombres, plazos) en vez de frases generales.
+
+8. PLAZO de cada señal: complétalo SOLO si el documento indica una fecha, un vencimiento o un término
+   explícito para ese riesgo (ej.: "el crédito vence en marzo de 2027", "deberá regularizarse en
+   30 días"). Copia esa frase con su página en "plazo_evidencia" y clasifica "plazo" como
+   "inmediato" (ya vencido, en curso o 3 meses o menos), "corto" (hasta 12 meses) o "mediano"
+   (más de 12 meses). Si el documento no lo dice: "plazo": "no_determinado" y "plazo_evidencia": "".
+   NO inventes ni estimes plazos.
 """)
 
     partes.append(
@@ -801,7 +808,7 @@ REGLAS CRÍTICAS:
         ejemplo[key] = {
             "resumen_ejecutivo": "string",
             "hallazgos": [{"titulo": "string", "descripcion": "string"}],
-            "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja"}],
+            "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja", "plazo": "inmediato|corto|mediano|no_determinado", "plazo_evidencia": "string"}],
             "omisiones": [{"descripcion": "string"}],
             "preguntas": [{"pregunta": "string"}],
             "recomendaciones": [{"descripcion": "string"}],
@@ -844,6 +851,36 @@ def _calcular_score(resultado):
         return SCORE_SIN_SENALES
     penal = sum(PENALIZACION_SEVERIDAD[_norm_sev(s.get("severidad"))] for s in senales)
     return max(SCORE_MINIMO, 100 - penal)
+
+
+PLAZOS = ("inmediato", "corto", "mediano", "no_determinado")
+
+# Urgencia = severidad × plazo (regla fija, documentada en el README). Sin plazo explícito en el
+# documento, la urgencia queda "no_determinada": no se deduce solo de la severidad.
+_URGENCIA = {
+    "crítica": {"inmediato": "inmediata", "corto": "alta", "mediano": "moderada"},
+    "alta": {"inmediato": "inmediata", "corto": "alta", "mediano": "moderada"},
+    "media": {"inmediato": "alta", "corto": "moderada", "mediano": "baja"},
+    "baja": {"inmediato": "moderada", "corto": "baja", "mediano": "baja"},
+}
+
+
+def _norm_plazo(valor, evidencia=None):
+    """Plazo de una señal. Sin una frase del documento que lo respalde, queda "no_determinado"."""
+    t = _normalizar_texto(str(valor or ""))
+    if not str(evidencia or "").strip():
+        return "no_determinado"
+    if "inmed" in t:
+        return "inmediato"
+    if "corto" in t:
+        return "corto"
+    if "median" in t or "largo" in t:
+        return "mediano"
+    return "no_determinado"
+
+
+def urgencia_de(severidad, plazo):
+    return _URGENCIA.get(_norm_sev(severidad), {}).get(plazo, "no_determinada")
 
 
 def _analisis_valido(r):
@@ -991,6 +1028,9 @@ def _normalizar_resultado_analisis(resultado):
                     item[k] = _limpiar_markdown(v)
     for s in resultado["senales"]:
         s["severidad"] = _norm_sev(s.get("severidad"))
+        s["plazo"] = _norm_plazo(s.get("plazo"), s.get("plazo_evidencia"))
+        s["plazo_evidencia"] = str(s.get("plazo_evidencia") or "").strip()[:300] if s["plazo"] != "no_determinado" else ""
+        s["urgencia"] = urgencia_de(s["severidad"], s["plazo"])
     score = resultado.get("score", 70)
     try:
         score = int(score)
@@ -1219,7 +1259,7 @@ def _ejemplo_json_panel(agentes_keys):
     return json.dumps({key: {
         "resumen_ejecutivo": "string",
         "hallazgos": [{"titulo": "string", "descripcion": "string"}],
-        "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja"}],
+        "senales": [{"titulo": "string", "descripcion": "string", "severidad": "crítica|alta|media|baja", "plazo": "inmediato|corto|mediano|no_determinado", "plazo_evidencia": "string"}],
         "omisiones": [{"descripcion": "string"}],
         "preguntas": [{"pregunta": "string"}],
         "recomendaciones": [{"descripcion": "string"}],
@@ -1434,6 +1474,9 @@ def _verificar_senales_grupo(resultados, chunks, document_id=None):
         print(f"[VERIFICADOR] No se pudieron verificar las señales: {e}", flush=True)
         return None
     for r in resultados.values():
+        for sg in (r.get("senales") or []):
+            if isinstance(sg, dict):  # el verificador pudo bajar la severidad: la urgencia se recalcula
+                sg["urgencia"] = urgencia_de(sg.get("severidad"), sg.get("plazo") or "no_determinado")
         _recalcular_score(r)
         r["verificacion"] = {**verificador.resumen_por_agente(r), "modelo": resumen.get("modelo"),
                              "fecha": datetime.now().isoformat(timespec="seconds")}

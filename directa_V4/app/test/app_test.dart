@@ -151,6 +151,14 @@ void main() {
     expect(total, 84);
   });
 
+  test('urgencia y plazo: sin dato se muestra "No determinado"', () {
+    expect(etiquetaUrgencia('inmediata'), 'Inmediata');
+    expect(etiquetaUrgencia(null), 'No determinada');
+    expect(etiquetaUrgencia('no_determinada'), 'No determinada');
+    expect(etiquetaPlazo('corto'), 'Corto plazo');
+    expect(etiquetaPlazo(null), 'No determinado');
+  });
+
   group('alertas de riesgo al terminar el análisis', () {
     Map<String, Map<String, dynamic>> analisisCon(List<String> severidades) => {
           'financiero': {'senales': [for (final s in severidades) {'titulo': 'Señal', 'severidad': s}]},
