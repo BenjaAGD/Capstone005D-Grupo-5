@@ -33,16 +33,48 @@ jobs = {}
 _TTL_JOB = 3600
 
 
-def documentos_por_anio(sb):
+_ANIO_POR_TEXTO = {}          # document_id -> año inferido del texto (o None); los documentos no cambian
+FRAGMENTOS_PARA_ANIO = 80     # primeros fragmentos que se leen para buscar la fecha de corte
+
+
+def _anio_documento_con_texto(sb, d):
+    """Año de un documento: el del nombre del archivo y, si no trae, la fecha de corte de su propio texto
+    ("31 de diciembre de AAAA" o el mayor año no futuro). None si el documento no lo dice: no se inventa."""
     import tono
-    out = {}
+    nombre = d.get("titulo") or d.get("nombre_archivo") or ""
+    anio = tono.anio_de(nombre)
+    if anio:
+        return anio
+    if d["id"] in _ANIO_POR_TEXTO:
+        return _ANIO_POR_TEXTO[d["id"]]
+    try:
+        fragmentos = (sb.table("document_chunks").select("content, page_number").eq("document_id", d["id"])
+                      .order("page_number").limit(FRAGMENTOS_PARA_ANIO).execute().data or [])
+        anio = tono.anio_de("", fragmentos)
+    except Exception as e:  # noqa: BLE001
+        print(f"[MEMORIA] No se pudo leer el año del texto de {d['id']}: {str(e)[:120]}", flush=True)
+        return None  # sin guardar en caché: se reintenta la próxima vez
+    _ANIO_POR_TEXTO[d["id"]] = anio
+    return anio
+
+
+def agrupar_por_anio(sb):
+    """Documentos listos agrupados por año, y los que no tienen un año identificable."""
+    out, sin_anio = {}, []
     for d in listar_documentos(sb):
         if d.get("estado") not in ("Listo", "Listo con errores"):
             continue
-        anio = tono.anio_de(d.get("titulo") or d.get("nombre_archivo") or "")
+        item = {"id": d["id"], "nombre": d.get("titulo") or d.get("nombre_archivo")}
+        anio = _anio_documento_con_texto(sb, d)
         if anio:
-            out.setdefault(anio, []).append({"id": d["id"], "nombre": d.get("titulo") or d.get("nombre_archivo")})
-    return [{"anio": a, "documentos": out[a]} for a in sorted(out, reverse=True)]
+            out.setdefault(anio, []).append(item)
+        else:
+            sin_anio.append(item)
+    return [{"anio": a, "documentos": out[a]} for a in sorted(out, reverse=True)], sin_anio
+
+
+def documentos_por_anio(sb):
+    return agrupar_por_anio(sb)[0]
 
 
 def _marca(m):
@@ -350,7 +382,8 @@ def crear_router(get_supabase):
     @router.get("/api/memoria/anios")
     def api_anios():
         try:
-            return {"ok": True, "anios": documentos_por_anio(get_supabase())}
+            anios, sin_anio = agrupar_por_anio(get_supabase())
+            return {"ok": True, "anios": anios, "sin_anio": sin_anio}
         except Exception as e:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": str(e)[:300]})
 

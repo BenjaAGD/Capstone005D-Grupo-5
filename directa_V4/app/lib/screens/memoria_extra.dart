@@ -213,6 +213,15 @@ class BorradorMemoria extends StatefulWidget {
 
 class _BorradorMemoriaState extends State<BorradorMemoria> {
   List<Map<String, dynamic>> anios = [];
+
+  /// Documentos listos cuyo año no aparece ni en el nombre ni en el texto (no entran a ningún año).
+  List<Map<String, dynamic>> sinAnio = [];
+
+  /// Explica qué documentos quedaron fuera y cómo incluirlos ('' si no hay).
+  String get _avisoSinAnio => sinAnio.isEmpty
+      ? ''
+      : ' Sin año identificable: ${sinAnio.map((d) => d['nombre']).join(', ')}. '
+          'Agrega el año al nombre del archivo (por ejemplo, Memoria_2025.pdf) y vuelve a subirlo.';
   int? anio;
   bool cargando = true, generando = false;
   String? error, logo;
@@ -282,7 +291,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
 
   Future<void> _cargar() async {
     try {
-      final t = await st.api.getJson('/api/memoria/tipos', timeout: const Duration(seconds: 6));
+      final t = await st.api.getJson('/api/memoria/tipos', timeout: const Duration(seconds: 20));
       final lista = [for (final x in (t['tipos'] as List? ?? const [])) if (x is Map) Map<String, dynamic>.from(x)];
       if (lista.isNotEmpty) {
         // El servidor define los capítulos; los textos de portada se completan con los locales.
@@ -296,8 +305,10 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
       }
     } catch (_) {}
     try {
-      final r = await st.api.getJson('/api/memoria/anios', timeout: const Duration(seconds: 6));
+      // Más tiempo: el servidor puede estar despertando y la primera vez lee el año del texto de cada documento.
+      final r = await st.api.getJson('/api/memoria/anios', timeout: const Duration(seconds: 45));
       anios = [for (final a in (r['anios'] as List? ?? const [])) if (a is Map) Map<String, dynamic>.from(a)];
+      sinAnio = [for (final a in (r['sin_anio'] as List? ?? const [])) if (a is Map) Map<String, dynamic>.from(a)];
       if (anios.isEmpty) {
         anio = null;
       } else if (anio == null || !anios.any((a) => (a['anio'] as num?)?.toInt() == anio)) {
@@ -493,7 +504,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
         const SizedBox(width: 7),
         Expanded(child: Text(
           docsAnio.isEmpty
-              ? 'Puedes elegir el año de portada. Para generar el borrador, debe haber al menos un documento procesado de ese período.'
+              ? 'Puedes elegir el año de portada. Para generar el borrador, debe haber al menos un documento procesado de ese período.$_avisoSinAnio'
               : 'Se incluirán solo documentos procesados de $anio. El documento activo de la barra superior no cambia.',
           style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35),
         )),
@@ -504,7 +515,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
         const SizedBox(height: 12),
         Container(width: double.infinity, padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(12)), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(error == null ? Icons.info_outline : Icons.cloud_off_outlined, color: c.accentText, size: 19), const SizedBox(width: 8),
-          Expanded(child: Text(error == null ? 'Aún no hay documentos procesados con un año identificable. Puedes preparar los datos y revisar la portada; la generación se activa cuando haya documentos.' : 'No hay conexión con el servidor. Tus datos de portada se guardan en este dispositivo y puedes seguir editándolos.', style: TextStyle(color: c.text2, fontSize: Fs.md, height: 1.35))),
+          Expanded(child: Text(error == null ? 'Aún no hay documentos procesados con un año identificable. Puedes preparar los datos y revisar la portada; la generación se activa cuando haya documentos.$_avisoSinAnio' : 'No hay conexión con el servidor. Tus datos de portada se guardan en este dispositivo y puedes seguir editándolos.', style: TextStyle(color: c.text2, fontSize: Fs.md, height: 1.35))),
         ])),
       ],
     ]));
@@ -524,7 +535,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
         // Solo un dato informativo (sin barra, para no confundirlo con el progreso de generación).
         if (totalCaps > 0) Text('Capítulos revisados en «Fuentes y avance»: $terminados de $totalCaps. Los no revisados salen con [COMPLETAR].', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
         const SizedBox(height: 8),
-        Text(docsAnio.isEmpty ? 'No hay documentos procesados de $anio. Agrega documentos de este período para generar el borrador.' : 'Documentos incluidos: ${docsAnio.map((d) => d['nombre']).join(', ')}', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
+        Text(docsAnio.isEmpty ? 'No hay documentos procesados de $anio. Agrega documentos de este período para generar el borrador.$_avisoSinAnio' : 'Documentos incluidos: ${docsAnio.map((d) => d['nombre']).join(', ')}', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
         const SizedBox(height: 14),
         GgButton(generando ? 'Generando memoria…' : 'Generar borrador PDF', icon: Icons.picture_as_pdf_outlined, expand: true, loading: generando, onTap: anio == null || docsAnio.isEmpty ? null : _generar),
         const SizedBox(height: 8),
