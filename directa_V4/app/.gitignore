@@ -57,3 +57,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Caché de Kotlin/Gradle
+/android/.kotlin/
