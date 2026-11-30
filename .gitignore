@@ -1,0 +1,34 @@
+# =====================================================================
+# Reglas para TODO el repositorio (también fuera de directa_V4/).
+# Nunca subir llaves: si una llave llega a GitHub, hay que cambiarla aunque después se borre el archivo.
+# =====================================================================
+
+# Variables de entorno (llaves de Supabase, Gemini, Groq, NVIDIA…)
+.env
+.env.*
+!.env.example
+
+# Valores para compilar la app (flutter build … --dart-define-from-file=valores.json)
+valores.json
+dart_defines*.json
+
+# Llaves privadas, certificados y firma de Android/iOS
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+*.mobileprovision
+
+# Cuentas de servicio y credenciales
+service-account*.json
+*credentials*.json
+secrets/
+credentials/
+
+# Copias locales del proyecto: pueden traer un .env con llaves adentro
+/directa_V4 - copia/
+/directa_V4 - copia.rar
+*.rar
