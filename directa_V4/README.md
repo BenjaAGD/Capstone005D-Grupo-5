@@ -4,7 +4,7 @@ App para que el Gerente General prepare el directorio con sus documentos (memori
 financieros, informes): **14 agentes de IA** analizan el documento, un **verificador** revisa las
 respuestas contra el texto y la app arma dashboard, informe, indicadores y borrador de memoria.
 
-Este README describe lo que está en el repositorio y se comprobó con pruebas. Lo que falta está en
+Este README describe lo que está en el repositorio y se comprobó con pruebas. La matriz de cumplimiento está en [`docs/matriz_cumplimiento.md`](docs/matriz_cumplimiento.md). Lo que falta está en
 [11. Limitaciones y pendientes](#11-limitaciones-y-pendientes).
 
 ## 1. Arquitectura
