@@ -146,6 +146,15 @@ class PruebasSeguridad(unittest.TestCase):
     def con(self, token):
         return {"Authorization": f"Bearer {token}"}
 
+    def test_los_temporizadores_de_las_librerias_siguen_funcionando(self):
+        # matplotlib crea un threading.Timer al armar su caché de fuentes (primer arranque en Render):
+        # si falla, el módulo de la Memoria anual no carga y sus rutas responden 404.
+        corrio = []
+        t = threading.Timer(0, lambda: corrio.append(True))
+        t.start()
+        t.join(2)
+        self.assertEqual(corrio, [True])
+
     # ---- sesión ----
     def test_raiz_es_publica(self):
         self.assertEqual(self.http.get("/").status_code, 200)

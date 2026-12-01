@@ -61,12 +61,16 @@ def propagar_contexto_en_hilos():
     class HiloConContexto(original):
         _directa_ctx = True
 
+        # Se llama a `original` y no a super(): threading.Timer (y otras clases de librerías, como el
+        # Timer que usa matplotlib al armar su caché de fuentes) heredan del Thread original pero llaman
+        # a threading.Thread.__init__(self), que ahora es esta clase. Con super() eso lanzaba TypeError
+        # y el módulo de la Memoria anual no cargaba en el servidor.
         def __init__(self, *a, **k):
-            super().__init__(*a, **k)
+            original.__init__(self, *a, **k)
             self._ctx_directa = contextvars.copy_context()
 
         def run(self):
-            self._ctx_directa.run(super().run)
+            self._ctx_directa.run(original.run, self)
 
     threading.Thread = HiloConContexto
 

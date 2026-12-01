@@ -535,7 +535,7 @@ class _BorradorMemoriaState extends State<BorradorMemoria> {
         // Solo un dato informativo (sin barra, para no confundirlo con el progreso de generación).
         if (totalCaps > 0) Text('Capítulos revisados en «Fuentes y avance»: $terminados de $totalCaps. Los no revisados salen con [COMPLETAR].', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
         const SizedBox(height: 8),
-        Text(docsAnio.isEmpty ? 'No hay documentos procesados de $anio. Agrega documentos de este período para generar el borrador.$_avisoSinAnio' : 'Documentos incluidos: ${docsAnio.map((d) => d['nombre']).join(', ')}', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
+        Text(docsAnio.isEmpty ? '${anio == null ? 'Aún no hay documentos procesados con un año identificable.' : 'No hay documentos procesados de $anio.'} Agrega documentos de este período para generar el borrador.$_avisoSinAnio' :'Documentos incluidos: ${docsAnio.map((d) => d['nombre']).join(', ')}', style: TextStyle(color: c.text3, fontSize: Fs.sm, height: 1.35)),
         const SizedBox(height: 14),
         GgButton(generando ? 'Generando memoria…' : 'Generar borrador PDF', icon: Icons.picture_as_pdf_outlined, expand: true, loading: generando, onTap: anio == null || docsAnio.isEmpty ? null : _generar),
         const SizedBox(height: 8),
