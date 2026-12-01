@@ -35,10 +35,13 @@ if not GROQ_API_KEYS:
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nvidia/nemotron-3.5-embed-1b").strip()
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
+# NVIDIA retiró nemotron-3-super-120b-a12b el 2026-10-03 (HTTP 410). Se usa nemotron-3.5-lightning
+# (estable; la versión 3.5 "super" está en acceso anticipado). Se puede cambiar desde Render con
+# la variable NVIDIA_CHAT_MODEL, sin tocar el código.
 NVIDIA_CHAT_MODEL = os.getenv(
     "NVIDIA_CHAT_MODEL",
-    "nvidia/nemotron-3-super-120b-a12b"
-)
+    "nvidia/nemotron-3.5-lightning-30b-a3b"
+).strip()
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
